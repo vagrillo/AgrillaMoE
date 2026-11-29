@@ -70,7 +70,8 @@ ggml_tensor * agrilla_moe_loop_run_cfg(
 
     if (gf && turns) {
         // stats: sum over the tokens of the active turns (read back by llama-context)
-        ggml_tensor * tsum = ggml_sum_rows(ctx0, turns);   // [1]
+        // [1, n_tokens] -> [n_tokens, 1] -> [1]: sum_rows reduces the first axis
+        ggml_tensor * tsum = ggml_sum_rows(ctx0, ggml_reshape_2d(ctx0, turns, n_tokens, 1));
         ggml_set_output(tsum);
         ggml_build_forward_expand(gf, tsum);
         agrilla_moe_loop_note_turns(il, tsum, n_tokens, owner);

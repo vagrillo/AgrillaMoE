@@ -327,7 +327,8 @@ static void test_loop_wrapper() {
     for (int64_t i = 0; i < n_embd * 3; ++i) max_err = std::max(max_err, std::fabs(sv[i] - x0[i]));
     CHECK(max_err < 2e-5f, "loop off: stock output changed (max error %g)", max_err);
 
-    // decay: repetitions at 0.99 and 0.5 with N = 2
+    // decay: repetitions at 0.99 and 0.5 with N = 2 (the router notes were off since the first run)
+    agrilla_moe_loop_listen_for_test(true);
     blk.calls = 0;
     agrilla_loop_config dec = lc;
     dec.decay_end = 0.5f;

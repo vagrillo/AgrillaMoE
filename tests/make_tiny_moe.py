@@ -50,26 +50,39 @@ def main() -> int:
     n_kv = head_dim * n_head_kv
 
     # per layer: scale of the router weights -> "d" decided routing, "f" flat routing
-    router = {"d": 0.8, "f": 0.01}
+    # "d" must leave a clear gap between the 4th and the 5th expert: with random
+    # weights the logit spread is sigma * sqrt(n_embd), and tail_rel only drops
+    # below 0.8 for ~95% of the tokens from sigma = 4 on (checked numerically)
+    router = {"d": 5.0, "f": 0.01}
     router_kind = ["d", "f", "d", "f", "f", "d"]
 
     rng = np.random.default_rng(args.seed)
 
+    # gguf-py takes numpy arrays: the LAST axis is ne[0] (the innermost GGUF
+    # dimension), so the helpers below take the logical shape [ne0, ne1, ...] and
+    # generate the array with reversed axes
     def rnd(*shape, sigma):
-        return (rng.standard_normal(size=shape) * sigma).astype(np.float32)
+        return (rng.standard_normal(size=tuple(reversed(shape))) * sigma).astype(np.float32)
 
     def ones(*shape):
-        return np.ones(shape, dtype=np.float32)
+        return np.ones(tuple(reversed(shape)), dtype=np.float32)
 
     reader = GGUFReader(args.vocab_from)
     tokens = reader.fields["tokenizer.ggml.tokens"].contents()
     n_vocab = len(tokens)
     print(f"tokenizer: {n_vocab} tokens from {args.vocab_from}")
 
+    try:  # noqa: E402  (after the sys.path tweak; the enum was renamed in newer gguf-py)
+        from gguf import LLMFileType as FileType
+    except ImportError:
+        from gguf import LlamaFileType as FileType
+    from gguf import (  # noqa: E402
+        GGUF_VERSION, ExpertGatingFuncType, GGUFReader, GGUFValueType, GGUFWriter,
+    )
+
     w = GGUFWriter(args.out, arch)
     w.add_quantization_version(GGUF_VERSION)
-    w.add_version("agrilla-tiny-moe")
-
+    
     w.add_file_type(FileType.ALL_F32)
     w.add_vocab_size(n_vocab)
     w.add_context_length(256)
@@ -119,8 +132,8 @@ def main() -> int:
         b = f"blk.{il}."
         w.add_tensor(b + "attn_norm.weight", ones(n_embd))
         w.add_tensor(b + "attn_q.weight", rnd(n_embd, n_embd, sigma=0.05))
-        w.add_tensor(b + "attn_k.weight", rnd(n_kv, n_embd, sigma=0.05))
-        w.add_tensor(b + "attn_v.weight", rnd(n_kv, n_embd, sigma=0.05))
+        w.add_tensor(b + "attn_k.weight", rnd(n_embd, n_kv, sigma=0.05))
+        w.add_tensor(b + "attn_v.weight", rnd(n_embd, n_kv, sigma=0.05))
         w.add_tensor(b + "attn_output.weight", rnd(n_embd, n_embd, sigma=0.05))
         w.add_tensor(b + "attn_q_norm.weight", ones(head_dim))
         w.add_tensor(b + "attn_k_norm.weight", ones(head_dim))

@@ -324,7 +324,9 @@ static bool gguf_probe_moe(const std::string & path, int64_t & expert_count,
                 return key.size() >= s.size() && key.compare(key.size() - s.size(), s.size(), s) == 0;
             };
             bool want_arch    = key == "general.architecture";
-            bool want_used    = !want_arch && ends(".expert_count_used");
+            // top-K nativo: ".expert_used_count" (standard GGUF) or ".expert_count_used"
+            // (per-layer array of the heterogeneous models: the MAX is taken below)
+            bool want_used    = !want_arch && (ends(".expert_count_used") || ends(".expert_used_count"));
             bool want_count   = !want_arch && !want_used && ends(".expert_count");
             bool want_blocks  = !want_arch && !want_used && !want_count && ends(".block_count");
             if (want_arch) {

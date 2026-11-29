@@ -87,6 +87,24 @@ concurrency and sampling are set with the standard flags, e.g. `-c 8192`,
 | `--agrilla-streaming` / `AGRILLA_STREAMING=1` | **streaming mode** (see below) for low-VRAM GPUs |
 | `--agrilla-gpu-streaming` / `AGRILLA_GPU_STREAMING=1` | all layers on GPU, weights paged RAM↔VRAM by the driver |
 | `--agrilla-chunk-predict` | chunked decode with routing prediction + expert prefetch (DS4-style) |
+| `--moe-liquid` | **liquid expansion**: perplexity-driven dynamic expert budget (see below) |
+| `--moe-liquid-rules FILE`, `--moe-liquid-index NAME` | liquid rules (JSON bands) / perplexity index |
+| `--moe-loop N`, `--moe-loop-layers S-E` | **layer looping**: repeat the expert block up to N times where the router perplexity is high (see below) |
+| `--moe-loop-index`, `--moe-loop-threshold`, `--moe-loop-threshold-next` | looping knobs (index, first/next thresholds) |
+
+### Liquid expansion and layer looping (`--moe-liquid`, `--moe-loop`)
+
+Two further runtime routing modifications, both driven by the **perplexity of the MoE router** — a port of [AgrimlxO](https://github.com/vagrillo/AgrimlxO)'s liquid expansion plus a new layer looping. Details, formulas and limits: [docs/moe-liquid-looping.md](docs/moe-liquid-looping.md).
+
+- `--moe-liquid` replaces the static expert budget with a per-token one: starting from the native top-K, one expert is added at a time while the router perplexity stays above the band threshold (`tail_rel` index by default), up to the band topE. Default bands for Qwen3.6-35B-A3B: layers 2–13 T0 0.80 → 0.70 topE 10, 14–27 0.60 topE 12, 28–39 0.50 topE 20; custom rules in a JSON file (`--moe-liquid-rules`), validated against the model before the server starts. Mutually exclusive with `--moe-experts`, `--moe-experts-add`, `--moe-expert-threshold` and `--moe-reduce`.
+- `--moe-loop N` re-runs the expert block of the chosen layers up to N times, each repetition fed with the residual state left by the previous passes. A token takes the next turn only while the router perplexity of the last pass is above the threshold (`--moe-loop-threshold`, 0.5 by default; `1.0` never triggers, `0` always takes N turns). The stock pass is untouched, so tokens with a decided router stay identical to stock; looped layers keep their native routing, the static/liquid expansion still applies elsewhere.
+
+```bash
+./agrillamoe --moe-liquid
+./agrillamoe --moe-liquid --moe-liquid-rules rules.json --moe-liquid-index tail
+./agrillamoe --moe-loop 2 --moe-loop-layers 28-39 --moe-loop-threshold 0.6
+./agrillamoe --moe-loop 1 --moe-loop-layers 28-39 --moe-experts 20 --moe-expert-threshold 0.8 --moe-expert-layer-start 25 --moe-expert-layer-end 27
+```
 
 ### Streaming mode (`--agrilla-streaming`) — low-VRAM GPUs
 
@@ -261,6 +279,9 @@ AgrillaMoE/
 ├── build-windows.ps1     # static CUDA Windows build (VS2019 BuildTools + CUDA 12)
 ├── build-macos.sh        # static Metal macOS build
 ├── bootstrap-llama.sh    # clones the moe-expansion fork when needed
+├── moe-ext/              # MoE extensions: liquid expansion + layer looping (C++, linked into the llama library)
+├── cmake/AgrillaForkOverlay.cmake  # copies the fork into the build dir and applies the anchored edits (the checkout is never modified)
+├── tests/                # unit test of moe-ext, tiny MoE generator, end-to-end test
 └── dist/                 # built binaries (not versioned)
 ```
 
@@ -412,6 +433,24 @@ standard, es. `-c 8192`, `--temp 0.6`, `--top-p 0.95`, `-np 8`, `--threads 8`
 | `AGRILLA_REASONING_BUDGET` | inietta `--reasoning-budget N` (es. `8192`; `-1` illimitato, `0` chiude subito il pensiero) |
 | `AGRILLA_REASONING` | inietta `--reasoning on\|off\|auto` (es. `off` disabilita del tutto il pensiero) |
 | `--agrilla-streaming` / `AGRILLA_STREAMING=1` | **modalità streaming** (vedi sotto) per GPU con poca VRAM |
+| `--moe-liquid` | **liquid expansion**: budget esperti dinamico per token, guidato dalla perplexity (vedi sotto) |
+| `--moe-liquid-rules FILE`, `--moe-liquid-index NAME` | regole liquid (bande JSON) / indice di perplexity |
+| `--moe-loop N`, `--moe-loop-layers S-E` | **layer looping**: rifà il blocco esperti fino a N volte dove la perplexity del router è alta (vedi sotto) |
+| `--moe-loop-index`, `--moe-loop-threshold`, `--moe-loop-threshold-next` | regolazioni del looping (indice, soglie primo turno/successivi) |
+
+### Liquid expansion e layer looping (`--moe-liquid`, `--moe-loop`)
+
+Due ulteriori modifiche di routing runtime, entrambe guidate dalla **perplexity del router MoE**: il porting della liquid expansion di [AgrimlxO](https://github.com/vagrillo/AgrimlxO) e un nuovo layer looping. Dettagli, formule e limiti: [docs/moe-liquid-looping.md](docs/moe-liquid-looping.md).
+
+- `--moe-liquid` sostituisce il budget di esperti fisso con uno per token: partendo dal top-K nativo si aggiunge un esperto alla volta finché la perplexity del router resta sopra la soglia della banda (indice `tail_rel` di default), fino al topE della banda. Bande di default per Qwen3.6-35B-A3B: layer 2–13 T0 0.80 → 0.70 topE 10, 14–27 0.60 topE 12, 28–39 0.50 topE 20; regole personalizzate in un file JSON (`--moe-liquid-rules`), validate contro il modello prima di avviare il server. Mutuamente esclusivo con `--moe-experts`, `--moe-experts-add`, `--moe-expert-threshold` e `--moe-reduce`.
+- `--moe-loop N` riesegue il blocco esperti dei layer scelti fino a N volte, alimentando ogni ripetizione con lo stato residuale lasciato dalle pass precedenti. Un token prende il turno successivo solo finché la perplexity del router dell'ultima pass è sopra la soglia (`--moe-loop-threshold`, 0.5 di default; `1.0` non si attiva mai, `0` fa sempre N turni). La pass stock non viene toccata, quindi i token con routing deciso restano identici allo stock; i layer loopati mantengono il routing nativo, l'espansione statica/liquid vale negli altri layer.
+
+```bash
+./agrillamoe --moe-liquid
+./agrillamoe --moe-liquid --moe-liquid-rules rules.json --moe-liquid-index tail
+./agrillamoe --moe-loop 2 --moe-loop-layers 28-39 --moe-loop-threshold 0.6
+./agrillamoe --moe-loop 1 --moe-loop-layers 28-39 --moe-experts 20 --moe-expert-threshold 0.8 --moe-expert-layer-start 25 --moe-expert-layer-end 27
+```
 
 ### Modalità streaming (`--agrilla-streaming`) — GPU con poca VRAM
 

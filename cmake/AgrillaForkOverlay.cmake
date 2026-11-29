@@ -11,6 +11,7 @@
 #                    liquid band in the expansion condition; per-band budget;
 #                    router note after the top-K gather; liquid post-pass
 #   llama-context.cpp include; setup/banner/stats interval; loop turns readback;
+#                    MSVC portability of the moe-bracket allocation (a fix of the fork);
 #                    experts/token bounds for liquid layers; graph node reserve
 
 function(agrilla_edit content_var label anchor replacement)
@@ -255,6 +256,23 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     res += agrilla::agrilla_moe_extra_nodes((int) model.hparams.n_layer());
 ]==])
     agrilla_edit(context "graph-reserve" "${cx_anchor}" "${cx_repl}")
+
+    # portability fix of the fork itself (not an AgrillaMoE feature): the moe-bracket
+    # step tensors use posix_memalign, which does not exist on MSVC, so since that
+    # commit the fork no longer builds with Visual Studio. Same allocation, 64-byte
+    # aligned, through _aligned_malloc on Windows. To be carried into the fork.
+    set(cx_anchor [==[                    void * bs_data = nullptr;
+                    if (posix_memalign(&bs_data, 64, ggml_nbytes(bten)) != 0) { all_ok = false; break; }
+]==])
+    set(cx_repl   [==[                    void * bs_data = nullptr;
+#if defined(_WIN32)
+                    bs_data = _aligned_malloc(ggml_nbytes(bten), 64);
+                    if (!bs_data) { all_ok = false; break; }
+#else
+                    if (posix_memalign(&bs_data, 64, ggml_nbytes(bten)) != 0) { all_ok = false; break; }
+#endif
+]==])
+    agrilla_edit(context "portability/bracket-aligned-alloc" "${cx_anchor}" "${cx_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-context.cpp" "${context}")
 

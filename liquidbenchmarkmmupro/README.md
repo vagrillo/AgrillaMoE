@@ -1,0 +1,101 @@
+# Liquid benchmark MMLU-Pro
+
+Benchmark di confronto su **MMLU-Pro** del server AgrillaMoE con **liquid expansion**
+attiva, replicando il protocollo del paper
+["Layer-Scoped Expert-Budget Expansion Discovers Succinct Convergence in Sparse Mixture-of-Experts Reasoning"](https://zenodo.org/records/22255483)
+(HTTPS DOI 10.5281/zenodo.22255483).
+
+## Hardware
+
+| componente | dettaglio |
+|---|---|
+| GPU | NVIDIA GeForce RTX 4080 SUPER, 32 GB VRAM |
+| RAM | 94 GB |
+
+## Software
+
+| componente | versione |
+|---|---|
+| Modello | Qwen3.6-35B-A3B, GGUF **UD-Q4_K_XL** di Unsloth (20,8 GB), interamente in VRAM |
+| Inference engine | AgrillaMoE (llama-server del fork `vagrillo/llama.cpp`, branch `moe-expansion`, rev `6a80f447c`) con estensioni `moe-ext/` |
+| Backend | CUDA (sm_89), cudart/cuBLAS statici |
+| Dataset | MMLU-Pro, split `test` (TIGER-Lab/MMLU-Pro), le 714 domande identificate dagli id nel JSON di riferimento del paper |
+
+## Configurazione del server
+
+Liquid expansion con le bande applicate ai layer 5–35 (i layer 0–4 e 36–39 restano a
+routing nativo top-8) — file `results/rules-5-35.json`:
+
+```json
+{"index": "tail_rel", "bands": [
+  {"start": 5,  "end": 13, "perp_t": 0.80, "perp_next": 0.70, "top_e": 10},
+  {"start": 14, "end": 27, "perp_t": 0.60, "perp_next": 0.60, "top_e": 12},
+  {"start": 28, "end": 35, "perp_t": 0.50, "perp_next": 0.50, "top_e": 20}
+]}
+```
+
+Avvio (bind di default di AgrillaMoE su loopback; passare `--host/--port` per servirlo
+in rete):
+
+```bash
+agrillamoe -m Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --no-browser -ngl 99 \
+  --moe-liquid --moe-liquid-rules rules-5-35.json
+```
+
+Context di default: 143.360 token su 4 slot (`--parallel 4`, ~35.840 token/slot),
+`--jinja` (template chat Qwen con thinking nativo), decodifica su GPU (`-ngl 99`).
+
+Osservazione durante le prove: `experts/token` ≈ 10.0 / 12.0 / 20.0 per banda
+(la ladder satura il topE con le soglie non calibrate), media ≈ 13.5 esperti/token
+contro il top-8 nativo.
+
+## Protocollo di benchmark
+
+Identico al §4.2 del paper:
+
+- **MMLU-Pro**, le 714 domande di riferimento, 14 subject
+- **Greedy decoding** (temperature 0)
+- **Zero-shot** (nessun few-shot)
+- **Ragionamento nativo "thinking"** (template chat del modello)
+- **Cap di generazione 8000 token** per domanda (le troncate vengono flaggate nel JSONL)
+- **4 sessioni concorrenti** (4 worker HTTP contro i 4 slot del server)
+- Estrazione della risposta dalle regex sul contenuto finale (`answer is (X)`, `Answer: X`,
+  fallback all'ultima lettera standalone)
+- Checkpoint per domanda (JSONL) con resume, summary finale in JSON
+
+Nota di comparabilità: il paper usa Q6_K_XL su engine Metal con un ordine delle opzioni
+non ricostruibile dai dati pubblicati; i numeri del paper sono quindi riferimento
+esterno, mentre il confronto interno (stesso prompt, stesso harness, stessa quantizzazione)
+è tra i run di questa serie.
+
+## Risultati
+
+`results/liq5-35.jsonl` — run **liquid expansion (layer 5–35)** in corso o completato:
+una riga per domanda con `pred`, `gold`, `result`, `tokens` (tutti i token generati,
+thinking incluso), `latency_s`, `truncated`. Il summary aggregato è in
+`results/liq5-35.summary.json` (presente a run concluso; il JSONL è utilizzabile anche
+parziale per stime interinali).
+
+Riferimento esterno — numeri pubblicati nel paper (MMLU-Pro, r4):
+
+| configurazione (paper, Q6_K_XL, ds4/Metal) | accuratezza | token/domanda | latency/domanda |
+|---|---|---|---|
+| native (top-8) | 84.03% | 2951 | 207 s |
+| gate[27–39], N=20 T=0.8 (statica) | 84.45% | 2628 (−8.5% sui ties) | −10.9% sui ties |
+
+## Riproduzione
+
+```bash
+# 1) dataset e riferimenti
+hf download TIGER-Lab/MMLU-Pro --repo-type dataset --local-dir mmlupro
+cp mmlupro/data/test-00000-of-00001.parquet results/mmlupro-test.parquet
+# final_results_712.json dal record Zenodo -> results/paper-reference-final_results_712.json
+
+# 2) avvio del server (config liquid qui sopra) e del benchmark
+python3 bench-mmlupro.py --tag liq5-35 --port <port> --workers 4 --max-tokens 8000 \
+    --results-json results/paper-reference-final_results_712.json \
+    --parquet results/mmlupro-test.parquet --outdir results
+```
+
+Il runner (`bench-mmlupro.py`) supporta `--limit N` per smoke test e riprende da dove
+ha lasciato in caso di interruzione (le domande già presenti nel JSONL vengono saltate).

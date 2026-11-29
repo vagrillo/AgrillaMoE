@@ -1,0 +1,5 @@
+{"index": "tail_rel", "bands": [
+  {"start": 5,  "end": 13, "perp_t": 0.80, "perp_next": 0.70, "top_e": 10},
+  {"start": 14, "end": 27, "perp_t": 0.60, "perp_next": 0.60, "top_e": 12},
+  {"start": 28, "end": 35, "perp_t": 0.50, "perp_next": 0.50, "top_e": 20}
+]}

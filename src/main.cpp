@@ -1285,8 +1285,10 @@ int main(int argc, char ** argv) {
             return 1;
         }
         if (!moe_ext_summary.empty()) {
-            moe_summary = moe_ext_summary +
-                          (moe_summary == "configurazione utente" ? "" : " [" + moe_summary + "]");
+            // keep the static-expansion profile in brackets when one is in force
+            // (a static profile on other layers, or one that could not be injected)
+            const bool keep = opt_moe_on && moe_summary != "configurazione utente";
+            moe_summary = moe_ext_summary + (keep ? " [" + moe_summary + "]" : "");
         }
     }
 

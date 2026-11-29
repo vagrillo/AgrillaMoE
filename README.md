@@ -624,6 +624,9 @@ AgrillaMoE/
 ├── build-linux.sh        # build Linux statico CUDA
 ├── build-windows.ps1     # build Windows statico CUDA (VS2019 BuildTools + CUDA 12)
 ├── bootstrap-llama.sh    # clone del fork moe-expansion se serve
+├── moe-ext/              # estensioni MoE: liquid expansion + layer looping (C++, collegate nella libreria llama)
+├── cmake/AgrillaForkOverlay.cmake  # copia il fork nella build dir e applica gli edit ancorati (il checkout non viene mai modificato)
+├── tests/                # test unitario di moe-ext, generatore del MoE minuscolo, test end-to-end
 └── dist/                 # binari prodotti (non versionati)
 ```
 

@@ -84,13 +84,13 @@ if (-not $ForkBuildNumber) {
         throw "revisione del fork non determinabile (git non utilizzabile su questa macchina): passa -ForkBuildNumber <git rev-list --count HEAD> -ForkCommit <git rev-parse --short HEAD> del checkout del fork"
     }
 }
-$ExtraDefs += " -DLLAMA_BUILD_NUMBER=$ForkBuildNumber"
-if ($ForkCommit) { $ExtraDefs += " -DLLAMA_BUILD_COMMIT=$ForkCommit" }
+$ForkDefs = " -DLLAMA_BUILD_NUMBER=$ForkBuildNumber"
+if ($ForkCommit) { $ForkDefs += " -DLLAMA_BUILD_COMMIT=$ForkCommit" }
 Write-Host "fork:        build $ForkBuildNumber$(if ($ForkCommit) { ", commit $ForkCommit" })"
 
 # ---- backend aggiuntivi: Vulkan (NVIDIA+AMD+Intel) e HIP/ROCm (AMD) ----
-# Disabilita UI precompilata: il fork non ha asset corrispondenti su HF
-$ExtraDefs = " -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF"
+# (la UI precompilata resta attiva e fissata alla revisione del fork: vedi $ForkDefs)
+$ExtraDefs = ""
 if ($Vulkan -eq 1) {
     $Vsdk = $env:VULKAN_SDK
     if (-not $Vsdk) {
@@ -122,7 +122,7 @@ if ($Hip -eq 1) {
     Write-Host "HIP/ROCm ON (target: $AmdTargets)$(if ($env:HIP_PATH) { ", HIP_PATH=$($env:HIP_PATH)" } else { ' (HIP_PATH non rilevato: installare AMD HIP SDK)' })"
 }
 
-cmd /c "`"$VS\VC\Auxiliary\Build\vcvars64.bat`" && `"$CMakeExe`" -S `"$Src`" -B `"$BuildDir`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=$Native$ExtraDefs -DCMAKE_CUDA_COMPILER=`"$NvccPath`" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_CUDA_ARCHITECTURES=$CudaArch && `"$CMakeExe`" --build `"$BuildDir`" --target agrillamoe --parallel $Jobs"
+cmd /c "`"$VS\VC\Auxiliary\Build\vcvars64.bat`" && `"$CMakeExe`" -S `"$Src`" -B `"$BuildDir`" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=$Native$ExtraDefs$ForkDefs -DCMAKE_CUDA_COMPILER=`"$NvccPath`" -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DCMAKE_CUDA_ARCHITECTURES=$CudaArch && `"$CMakeExe`" --build `"$BuildDir`" --target agrillamoe --parallel $Jobs"
 if ($LASTEXITCODE -ne 0) { throw "build fallita (codice $LASTEXITCODE)" }
 
 New-Item -ItemType Directory -Force -Path "$Src\dist\windows" | Out-Null

@@ -3,6 +3,10 @@
 # Parametri opzionali:
 #   -CudaArch  architetture CUDA (default: native; es. "61", "75;86")
 #   -BuildDir  cartella di build (default: D:\agrilla-build; cade su C:\agrilla-build se D: non c'e')
+#   -ForkBuildNumber N -ForkCommit SHA   revisione del fork llama.cpp (git rev-list --count HEAD,
+#                       git rev-parse --short HEAD): serve quando git non e' utilizzabile su questa
+#                       macchina, perche' la web UI precompilata deve corrispondere alla revisione
+#   -Jobs      job paralleli di ninja (default 4)
 #
 # Requisiti: Visual Studio 2019 BuildTools (VC++ + CMake+Ninja bundled) e CUDA toolkit 12+.
 # Da eseguire in Windows PowerShell:  powershell -ExecutionPolicy Bypass -File build-windows.ps1
@@ -13,7 +17,9 @@ param(
     [int]$Jobs = 4,
     [int]$Vulkan = 0,
     [int]$Hip = 0,
-    [string]$AmdTargets = "gfx1101;gfx1100"
+    [string]$AmdTargets = "gfx1101;gfx1100",
+    [string]$ForkBuildNumber = "",
+    [string]$ForkCommit = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,6 +70,23 @@ if (-not $BuildDir) {
 }
 
 $Src = $PSScriptRoot
+
+# ---- revisione del fork: numero di build e commit. La web UI precompilata viene
+#      scaricata per quel numero (hf .../llama-ui/resolve/bN): senza, la build prova
+#      "latest" e l'embedder del fork la rifiuta ("missing required asset(s)")
+if (-not $ForkBuildNumber) {
+    $ForkDir = if (Test-Path "$Src\..\repo\tools\server") { Resolve-Path "$Src\..\repo" } elseif (Test-Path "$Src\llama.cpp\tools\server") { Resolve-Path "$Src\llama.cpp" } else { $null }
+    if ($ForkDir -and (Get-Command git.exe -ErrorAction SilentlyContinue)) {
+        $ForkBuildNumber = (& git.exe -C $ForkDir rev-list --count HEAD 2>$null)
+        $ForkCommit      = (& git.exe -C $ForkDir rev-parse --short HEAD 2>$null)
+    }
+    if (-not $ForkBuildNumber -or ($ForkBuildNumber -match "fatal")) {
+        throw "revisione del fork non determinabile (git non utilizzabile su questa macchina): passa -ForkBuildNumber <git rev-list --count HEAD> -ForkCommit <git rev-parse --short HEAD> del checkout del fork"
+    }
+}
+$ExtraDefs += " -DLLAMA_BUILD_NUMBER=$ForkBuildNumber"
+if ($ForkCommit) { $ExtraDefs += " -DLLAMA_BUILD_COMMIT=$ForkCommit" }
+Write-Host "fork:        build $ForkBuildNumber$(if ($ForkCommit) { ", commit $ForkCommit" })"
 
 # ---- backend aggiuntivi: Vulkan (NVIDIA+AMD+Intel) e HIP/ROCm (AMD) ----
 $ExtraDefs = ""

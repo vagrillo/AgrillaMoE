@@ -5,3 +5,4 @@ llama.cpp/
 __pycache__/
 data-moe/
 reddit-post*
+.agrilla-overlay-files.txt

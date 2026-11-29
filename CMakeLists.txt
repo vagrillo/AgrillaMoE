@@ -90,11 +90,11 @@ agrilla_fork_overlay("${AGRILLA_LLAMA_DIR}" "${CMAKE_BINARY_DIR}/llama.cpp-agril
 
 # build info of the fork (the overlay carries no .git): commit and build number
 # come from the original checkout, so --version keeps naming the fork revision
-if (NOT DEFINED LLAMA_COMMIT)
+if (NOT DEFINED LLAMA_BUILD_COMMIT)
     execute_process(COMMAND git -C "${AGRILLA_LLAMA_DIR}" rev-parse --short HEAD
             OUTPUT_VARIABLE agrilla_fork_commit ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
     if (agrilla_fork_commit)
-        set(LLAMA_COMMIT "${agrilla_fork_commit}" CACHE STRING "llama: commit hash")
+        set(LLAMA_BUILD_COMMIT "${agrilla_fork_commit}" CACHE STRING "llama: commit hash")
     endif()
 endif()
 if (NOT DEFINED LLAMA_BUILD_NUMBER)

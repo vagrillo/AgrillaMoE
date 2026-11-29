@@ -1,0 +1,221 @@
+# AgrillaMoE — overlay of the llama.cpp fork (branch moe-expansion).
+#
+# The fork checkout is never modified: its source tree is copied into the build
+# directory and the AgrillaMoE hooks (moe-ext/) are applied there as anchored
+# text edits. Every anchor must be found exactly once in the original source;
+# if the fork changed, the configure step fails with the edit name instead of
+# building a binary that silently lacks the feature.
+#
+# Edits (the fork side of moe-ext/agrilla-moe-ext.h):
+#   llama-graph.cpp  include; layer-loop wrapper at the top of build_moe_ffn;
+#                    liquid band in the expansion condition; per-band budget;
+#                    router note after the top-K gather; liquid post-pass
+#   llama-context.cpp include; setup/banner/stats interval; loop turns readback;
+#                    experts/token bounds for liquid layers; graph node reserve
+
+function(agrilla_edit content_var label anchor replacement)
+    set(content "${${content_var}}")
+
+    string(FIND "${content}" "${anchor}" agrilla_first)
+    string(FIND "${content}" "${anchor}" agrilla_last REVERSE)
+    string(FIND "${content}" "${replacement}" agrilla_done)
+
+    if (agrilla_done NOT EQUAL -1)
+        # the fork already carries this change
+        return()
+    endif()
+    if (agrilla_first EQUAL -1)
+        message(FATAL_ERROR
+            "AgrillaMoE overlay: edit '${label}' does not apply: anchor not found. "
+            "The llama.cpp fork (branch moe-expansion) changed: update cmake/AgrillaForkOverlay.cmake "
+            "(or point AGRILLA_LLAMA_DIR to a checkout of the moe-expansion branch)")
+    endif()
+    if (NOT agrilla_first EQUAL agrilla_last)
+        message(FATAL_ERROR "AgrillaMoE overlay: edit '${label}': the anchor is not unique in the fork source")
+    endif()
+
+    string(REPLACE "${anchor}" "${replacement}" content "${content}")
+    set(${content_var} "${content}" PARENT_SCOPE)
+endfunction()
+
+function(agrilla_fork_overlay fork_dir overlay_dir out_var)
+
+    # ---- 1) plain copy of the fork (the two patched files are generated below,
+    #         so their timestamps only change when their content changes)
+    file(COPY "${fork_dir}/" DESTINATION "${overlay_dir}"
+            PATTERN ".git"     EXCLUDE
+            PATTERN ".vast"    EXCLUDE
+            PATTERN ".github"  EXCLUDE
+            PATTERN "media"    EXCLUDE
+            PATTERN "*.gguf"   EXCLUDE
+            PATTERN "llama-graph.cpp"   EXCLUDE
+            PATTERN "llama-context.cpp" EXCLUDE)
+
+    # ---- 2) src/llama-graph.cpp
+    file(READ "${fork_dir}/src/llama-graph.cpp" graph)
+
+    set(ag_anchor [==[#include "llama-moe-expansion.h"]==])
+    set(ag_repl   [==[#include "llama-moe-expansion.h"
+#include "agrilla-moe-ext.h"
+#include "agrilla-moe-loop.h"]==])
+    agrilla_edit(graph "graph/include" "${ag_anchor}" "${ag_repl}")
+
+    set(ag_anchor [==[    const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
+]==])
+    set(ag_repl   [==[    const bool weight_before_ffn = arch == LLM_ARCH_LLAMA4; // for llama4, we apply the sigmoid-ed weights before the FFN
+
+    // AgrillaMoE layer looping (--moe-loop): the expert block of the layer is
+    // re-run up to N times, each repetition fed with the residual state left by
+    // the previous passes; the turns are decided per token by the perplexity of
+    // the router (moe-ext/agrilla-moe-loop.h). The stock pass stays untouched.
+    agrilla_moe_loop_input agrilla_loop_in;
+    if (agrilla_moe_loop_enter(il, cparams.warmup, gtype == LLM_GRAPH_TYPE_DECODER_MTP, weight_before_ffn,
+            (int) hparams.n_expert_groups, selected_experts_in, probs_in,
+            gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, cur, agrilla_loop_in)) {
+        struct agrilla_loop_exit_guard {
+            ~agrilla_loop_exit_guard() { agrilla_moe_loop_exit(); }
+        } agrilla_loop_exit_guard_;
+        auto agrilla_once = [&](ggml_tensor * agrilla_in) -> ggml_tensor * {
+            return build_moe_ffn(agrilla_in,
+                gate_inp, gate_inp_b, up_exps, up_exps_b, gate_exps, gate_exps_b, down_exps, down_exps_b, exp_probs_b,
+                n_expert, n_expert_used, type_op, norm_w, w_scale, gating_op, il, probs_in,
+                gate_up_exps, gate_up_exps_b, up_exps_s, gate_exps_s, down_exps_s, selected_experts_in,
+                gate_up_exps_pools, gate_exps_pools, up_exps_pools, down_exps_pools, local_tables, mask_tables, n_pools);
+        };
+        auto agrilla_renorm = [&](ggml_tensor * agrilla_acc) -> ggml_tensor * {
+            return build_norm(agrilla_acc, agrilla_loop_in.mw, agrilla_loop_in.mb, LLM_NORM_RMS, il);
+        };
+        return agrilla_moe_loop_run(ctx0, gf, il, (const void *) res, cur, agrilla_loop_in, agrilla_once, agrilla_renorm);
+    }
+]==])
+    agrilla_edit(graph "graph/loop-wrapper" "${ag_anchor}" "${ag_repl}")
+
+    set(ag_anchor [==[    const bool moe_expand =
+        !cparams.warmup &&
+        cparams.moe_experts > 0 &&
+        il >= cparams.moe_layer_start && il <= cparams.moe_layer_end &&
+]==])
+    set(ag_repl   [==[    // AgrillaMoE: the liquid expansion (--moe-liquid) replaces the static budget on
+    // the layers of its bands; inside a layer-loop repetition the routing is native
+    const agrilla_liquid_band * agrilla_liquid = nullptr;
+    if (!cparams.warmup && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX) {
+        agrilla_liquid = agrilla_moe_liquid_band_for(il, n_expert_used, n_expert);
+    }
+    const bool agrilla_moe_static = cparams.moe_experts > 0 && !agrilla_moe_liquid_cfg().enabled;
+    const bool moe_expand =
+        !cparams.warmup &&
+        !agrilla_moe_loop_in_pass() &&
+        (agrilla_moe_static || agrilla_liquid != nullptr) &&
+        (agrilla_liquid != nullptr || (agrilla_moe_static && il >= cparams.moe_layer_start && il <= cparams.moe_layer_end)) &&
+]==])
+    agrilla_edit(graph "graph/liquid-condition" "${ag_anchor}" "${ag_repl}")
+
+    set(ag_anchor [==[    const int64_t n_used = moe_expand ? (int64_t) cparams.moe_experts : n_expert_used;]==])
+    set(ag_repl   [==[    const int64_t n_used = moe_expand ? (agrilla_liquid ? (int64_t) agrilla_liquid->top_e : (int64_t) cparams.moe_experts) : n_expert_used;]==])
+    agrilla_edit(graph "graph/liquid-budget" "${ag_anchor}" "${ag_repl}")
+
+    set(ag_anchor [==[    ggml_tensor * weights = ggml_get_rows(ctx0, probs, selected_experts); // [1, n_used, n_tokens]
+    cb(weights, "ffn_moe_weights", il);
+]==])
+    set(ag_repl   [==[    ggml_tensor * weights = ggml_get_rows(ctx0, probs, selected_experts); // [1, n_used, n_tokens]
+    cb(weights, "ffn_moe_weights", il);
+    agrilla_moe_ext_note_router(weights, probs, n_used, il);
+]==])
+    agrilla_edit(graph "loop/router-note" "${ag_anchor}" "${ag_repl}")
+
+    set(ag_anchor [==[        weights = build_moe_expansion_weights(ctx0, weights, n_used, n_expert_used,
+                cparams.moe_expert_threshold, cparams.moe_expert_decay_end,
+                cparams.moe_no_expert_decay, moe_renorm,
+                cparams.moe_stats_every > 0 ? &sel_count_out : nullptr);
+]==])
+    set(ag_repl   [==[        if (agrilla_liquid) {
+            const agrilla_liquid_config & agrilla_lc = agrilla_moe_liquid_cfg();
+            weights = agrilla_build_moe_liquid_weights(ctx0, weights, n_used, n_expert_used, probs, n_expert,
+                    *agrilla_liquid, agrilla_lc.index, agrilla_lc.decay_end, agrilla_lc.no_decay,
+                    agrilla_lc.renorm == 1 || (agrilla_lc.renorm == 0 && norm_w),
+                    cparams.moe_stats_every > 0 ? &sel_count_out : nullptr);
+        } else {
+        weights = build_moe_expansion_weights(ctx0, weights, n_used, n_expert_used,
+                cparams.moe_expert_threshold, cparams.moe_expert_decay_end,
+                cparams.moe_no_expert_decay, moe_renorm,
+                cparams.moe_stats_every > 0 ? &sel_count_out : nullptr);
+        }
+]==])
+    agrilla_edit(graph "liquid/post-pass" "${ag_anchor}" "${ag_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-graph.cpp" "${graph}")
+
+    # ---- 3) src/llama-context.cpp
+    file(READ "${fork_dir}/src/llama-context.cpp" context)
+
+    set(cx_anchor [==[#include "llama-impl.h"]==])
+    set(cx_repl   [==[#include "llama-impl.h"
+#include "agrilla-moe-ext.h"]==])
+    agrilla_edit(context "context/include" "${cx_anchor}" "${cx_repl}")
+
+    set(cx_anchor [==[        // auto: segue la normalizzazione stock del modello (renorm solo se expert_weights_norm=true)
+    }
+
+    // TODO: more generic
+]==])
+    set(cx_repl   [==[        // auto: segue la normalizzazione stock del modello (renorm solo se expert_weights_norm=true)
+    }
+
+    // AgrillaMoE: liquid expansion (--moe-liquid) and layer looping (--moe-loop);
+    // the routing change itself happens in llm_graph_context::build_moe_ffn
+    {
+        const int agrilla_stats = agrilla_moe_ext_setup((int) hparams.n_layer(), (int) hparams.n_expert,
+                (int) hparams.n_expert_used_max());
+        if (agrilla_stats >= 0) {
+            cparams.moe_stats_every = (uint32_t) agrilla_stats;
+        }
+    }
+
+    // TODO: more generic
+]==])
+    agrilla_edit(context "context/setup" "${cx_anchor}" "${cx_repl}")
+
+    set(cx_anchor [==[            const float min_cnt = (float) st.n_tokens * std::max(1, cparams.moe_experts / 4);
+            const float max_cnt = (float) st.n_tokens * cparams.moe_experts;
+]==])
+    set(cx_repl   [==[            float agrilla_min_k = (float) std::max(1, cparams.moe_experts / 4);
+            float agrilla_max_n = (float) cparams.moe_experts;
+            agrilla_moe_liquid_stats_bounds(il, (int64_t) model.hparams.n_expert_used_max(), agrilla_min_k, agrilla_max_n);
+            const float min_cnt = (float) st.n_tokens * agrilla_min_k;
+            const float max_cnt = (float) st.n_tokens * agrilla_max_n;
+]==])
+    agrilla_edit(context "liquid/stats-bounds" "${cx_anchor}" "${cx_repl}")
+
+    set(cx_anchor [==[    if (cparams.moe_stats_every > 0 && !cparams.warmup && !res->moe_expert_counts.empty()) {]==])
+    set(cx_repl   [==[    agrilla_moe_loop_readback((int64_t) ubatch.n_tokens, cparams.moe_stats_every, (const void *) res);
+    if (cparams.moe_stats_every > 0 && !cparams.warmup && !res->moe_expert_counts.empty()) {]==])
+    agrilla_edit(context "loop/turns-readback" "${cx_anchor}" "${cx_repl}")
+
+    set(cx_anchor [==[    if (cparams.moe_experts > 0) {
+        res += model.hparams.n_layer() * 50;
+    }
+]==])
+    set(cx_repl   [==[    if (cparams.moe_experts > 0) {
+        res += model.hparams.n_layer() * 50;
+    }
+    // AgrillaMoE: the liquid expansion and the layer looping add their own nodes
+    res += agrilla_moe_extra_nodes((int) model.hparams.n_layer());
+]==])
+    agrilla_edit(context "graph-reserve" "${cx_anchor}" "${cx_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-context.cpp" "${context}")
+
+    set(${out_var} "${overlay_dir}" PARENT_SCOPE)
+endfunction()
+
+# only touches the file when its content really changes, so the build system
+# does not recompile the two patched translation units at every configure
+function(agrilla_write_if_changed path content)
+    set(old "")
+    if (EXISTS "${path}")
+        file(READ "${path}" old)
+    endif()
+    if (NOT old STREQUAL content)
+        file(WRITE "${path}" "${content}")
+    endif()
+endfunction()

@@ -1,0 +1,189 @@
+#pragma once
+
+// AgrillaMoE — MoE routing extensions for the llama.cpp "moe-expansion" fork.
+//
+//   * liquid expansion : perplexity-driven dynamic expert budget (port of the
+//                       AgrimlxO docs/moe-liquid-expansion.md semantics)
+//   * layer looping    : re-run the expert block of a layer; the number of turns
+//                       is decided by the perplexity of the router (same index
+//                       and ladder as the liquid expansion, up to N max)
+//
+// The fork is not modified in place: cmake/AgrillaForkOverlay.cmake copies it
+// into the build tree and applies anchored edits that call into this module
+// (src/llama-graph.cpp build_moe_ffn, src/llama-context.cpp setup/stats/
+// graph reserve). Configuration travels through environment variables set by
+// agrillamoe (src/main.cpp), like the fork's own LLAMA_MOE_* switches.
+
+#include "ggml.h"
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace agrilla {
+
+// ------------------------------------------------------------ perplexity index
+//
+// All indices are functions of the candidate budget n and live in [0, 1]:
+// 0 = "the selected experts are clearly the best ones", higher = indecision.
+
+enum agrilla_liquid_index {
+    AGRILLA_LIQUID_TAIL_REL = 0,     // clip(tail(n) / p(rank n), 0, 1)   (default)
+    AGRILLA_LIQUID_TAIL,             // tail(n)
+    AGRILLA_LIQUID_ENTROPY,          // H(full router) / ln(E)           (cut-independent)
+    AGRILLA_LIQUID_KEPT_ENTROPY,     // H(renorm top-n) / ln(n)
+    AGRILLA_LIQUID_EFF,              // clip((exp(H) - n) / (E - n), 0, 1)
+};
+
+inline constexpr int AGRILLA_LIQUID_N_INDEX = 5;
+
+inline const char * agrilla_moe_liquid_index_name(agrilla_liquid_index idx) {
+    switch (idx) {
+        case AGRILLA_LIQUID_TAIL_REL:     return "tail_rel";
+        case AGRILLA_LIQUID_TAIL:         return "tail";
+        case AGRILLA_LIQUID_ENTROPY:      return "entropy";
+        case AGRILLA_LIQUID_KEPT_ENTROPY: return "kept_entropy";
+        case AGRILLA_LIQUID_EFF:          return "eff";
+    }
+    return "?";
+}
+
+inline bool agrilla_moe_liquid_parse_index(const std::string & name, agrilla_liquid_index & out) {
+    for (int i = 0; i < AGRILLA_LIQUID_N_INDEX; ++i) {
+        if (name == agrilla_moe_liquid_index_name((agrilla_liquid_index) i)) {
+            out = (agrilla_liquid_index) i;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ------------------------------------------------------------------ config
+
+// one layer band of the liquid rules (inclusive 0-based layer range)
+struct agrilla_liquid_band {
+    int   start     = 0;
+    int   end       = 0;
+    float perp_t    = 0.8f;   // threshold of the FIRST check (budget = native K)
+    float perp_next = 0.7f;   // threshold of the subsequent checks
+    int   top_e     = 0;      // max routed experts of the band (fixed-N mask slots)
+};
+
+struct agrilla_liquid_config {
+    bool                 enabled = false;
+    agrilla_liquid_index index   = AGRILLA_LIQUID_TAIL_REL;
+    std::vector<agrilla_liquid_band> bands;
+    float  decay_end  = 0.5f;   // influence of the last extra rank (linear 0.99..D)
+    bool   no_decay   = false;  // extra ranks at full influence
+    int    renorm     = 0;      // kept-weight renormalization: 0 auto, 1 always, 2 never
+};
+
+struct agrilla_loop_config {
+    bool  enabled     = false;
+    int   max_rep     = 0;      // N: max repetitions of the expert block per looped layer
+    std::vector<std::pair<int, int>> layers;   // inclusive 0-based layer ranges
+    float t0          = 0.5f;   // router perplexity above which the layer is repeated (first turn)
+    float t_next      = 0.5f;   // threshold of the following turns
+    agrilla_liquid_index index = AGRILLA_LIQUID_TAIL_REL;
+    float decay_end   = 0.0f;   // 0 = repetitions at full weight; else linear 0.99..D
+};
+
+// parsed once from the environment (LLAMA_MOE_LIQUID*, LLAMA_MOE_LOOP*)
+const agrilla_liquid_config & agrilla_moe_liquid_cfg();
+const agrilla_loop_config   & agrilla_moe_loop_cfg();
+
+// ------------------------------------------------------------ liquid: bands
+
+// band of a layer, or nullptr when the liquid path does not apply to it
+// (feature off, layer outside every band, inert band top_e == K)
+const agrilla_liquid_band * agrilla_moe_liquid_band_for(int il, int64_t k_native, int64_t n_expert);
+
+// ------------------------------------------------------------ liquid: graph
+//
+//   weights     [1, n_max, n_tokens] router probabilities in rank order (top-n_max)
+//   probs_full  [1, n_expert, n_tokens] full softmax distribution (entropy/eff only)
+//   sel_count   out: scalar [1] sum over the tokens of the kept-expert counts
+//
+// index series: [n_max-K, n_tokens] (row i = the check at the candidate budget
+// K+i, for every token)
+
+ggml_tensor * agrilla_moe_liquid_index_series(
+        ggml_context * ctx0, ggml_tensor * weights, ggml_tensor * probs_full,
+        int64_t k_native, int64_t n_max, agrilla_liquid_index index);
+
+ggml_tensor * agrilla_moe_liquid_ladder(
+        ggml_context * ctx0, ggml_tensor * idx, float perp_t, float perp_next,
+        int64_t k_native);                                                      // [1, n_tokens] kept experts
+
+ggml_tensor * agrilla_build_moe_liquid_weights(
+        ggml_context * ctx0, ggml_tensor * weights, int64_t n_max, int64_t k_native,
+        ggml_tensor * probs_full, int64_t n_expert, const agrilla_liquid_band & band,
+        agrilla_liquid_index index, float decay_end, bool no_decay, bool renormalize,
+        ggml_tensor ** sel_count);                                              // [1, n_max, n_tokens]
+
+// ------------------------------------------------- looping: in-pass plumbing
+
+struct agrilla_moe_loop_input {
+    ggml_tensor * raw = nullptr;   // residual state entering the block (pre-norm)
+    ggml_tensor * mw  = nullptr;   // norm weight (optional)
+    ggml_tensor * mb  = nullptr;   // norm bias (optional)
+};
+
+// router distribution of the expert-block pass that was just built: set by the
+// edited fork right after the top-K gather, read by the loop wrapper
+struct agrilla_moe_router_note {
+    ggml_tensor * weights = nullptr;   // [1, n_used, n_tokens] rank-ordered router probabilities
+    ggml_tensor * probs   = nullptr;   // [1, n_expert, n_tokens] full softmax
+    int64_t      n_used   = 0;
+    int          il       = -1;
+};
+
+extern thread_local agrilla_moe_router_note t_agrilla_moe_router_note;
+
+bool     agrilla_moe_loop_in_pass();     // inside a repetition of a looped layer
+bool     agrilla_moe_loop_listening();   // the loop wrapper is waiting for the router note
+void     agrilla_moe_ext_note_router(ggml_tensor * weights, ggml_tensor * probs, int64_t n_used, int il);
+bool     agrilla_moe_loop_layer(int il);
+void     agrilla_moe_loop_exit();
+
+// true when the block of layer `il` has to be looped (and marks the pass as "in loop")
+bool agrilla_moe_loop_enter(
+        int il, bool warmup, bool draft, bool weight_before_ffn, int n_expert_groups,
+        const void * selected_experts_in, const void * probs_in, bool router_softmax,
+        ggml_tensor * cur, agrilla_moe_loop_input & out);
+
+// the block input is build_norm(raw) [* weight] [+ bias]: recover the residual state
+bool agrilla_moe_loop_unwrap_norm(ggml_tensor * cur, agrilla_moe_loop_input & out);
+
+// stats tensor of a looped layer (scalar sum of the active turns), or nullptr
+ggml_tensor * agrilla_moe_loop_turns_tensor(int il);
+
+// tests only: take the router notes without going through agrilla_moe_loop_enter
+void agrilla_moe_loop_listen_for_test(bool on);
+
+// per-token flag [1, n_tokens]: router perplexity of the last built pass > threshold
+ggml_tensor * agrilla_moe_loop_pass_flag(ggml_context * ctx0, ggml_tensor * like, float threshold, agrilla_liquid_index index);
+
+// influence factor of the i-th repetition (1-based)
+float agrilla_moe_loop_alpha(const agrilla_loop_config & lc, int rep);
+
+// stats: scalar "sum of active turns over the tokens" of a layer, read back after the compute
+void agrilla_moe_loop_note_turns(int il, ggml_tensor * turns, int64_t n_tokens, const void * owner);
+
+// ------------------------------------------------- setup / stats / reserve
+
+// banner on stderr; returns the experts/token stats interval to use when one of
+// the two features is active (env LLAMA_MOE_EXPERT_STATS_EVERY, default 128), -1 otherwise
+int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native);
+
+// experts/token stats bounds of a liquid layer (min/max kept experts per token)
+void agrilla_moe_liquid_stats_bounds(int il, int k_native, float & min_k, float & max_n);
+
+// extra graph nodes to reserve for the features (looping adds whole block passes)
+uint32_t agrilla_moe_extra_nodes(int n_layer);
+
+// after the compute: accumulate and print the loop turns/token line
+void agrilla_moe_loop_readback(int64_t n_tokens, uint32_t stats_every, const void * owner);
+
+} // namespace agrilla

@@ -110,6 +110,17 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         message(STATUS "AgrillaMoE overlay: fork copied without git (filtered recursive listing)")
     endif()
 
+    # ---- 1b) pre-built web UI assets: ui-assets.cmake uses tools/ui/dist in the
+    #          source dir as priority 1 (no network needed at build time). The
+    #          folder is untracked, so the copies above miss it; carry it over
+    #          when the fork checkout has one (pre-seeded from the HF bucket
+    #          b<N> matching the fork revision, see README)
+    if (EXISTS "${fork_dir}/tools/ui/dist/index.html")
+        file(COPY "${fork_dir}/tools/ui/dist" DESTINATION "${overlay_dir}/tools/ui"
+                PATTERN "_gzip" EXCLUDE)
+        message(STATUS "AgrillaMoE overlay: pre-built UI assets carried over from the fork checkout")
+    endif()
+
     # ---- 2) src/llama-graph.cpp
     file(READ "${fork_dir}/src/llama-graph.cpp" graph)
 

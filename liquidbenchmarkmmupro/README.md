@@ -63,10 +63,57 @@ Identico al §4.2 del paper:
   fallback all'ultima lettera standalone)
 - Checkpoint per domanda (JSONL) con resume, summary finale in JSON
 
-Nota di comparabilità: il paper usa Q6_K_XL su engine Metal con un ordine delle opzioni
-non ricostruibile dai dati pubblicati; i numeri del paper sono quindi riferimento
-esterno, mentre il confronto interno (stesso prompt, stesso harness, stessa quantizzazione)
-è tra i run di questa serie.
+## ⚠️ Q6 vs Q4 — the main comparability caveat
+
+The paper's published runs (native top-8 **and** its gate[27–39] expansion) were
+produced with **Q6_K_XL** (~29.7 GB) on the ds4/Metal engine; this benchmark runs
+**Q4_K_XL** (~20.8 GB) on llama.cpp/CUDA. The quantization gap matters twice:
+
+- **Accuracy level is not directly comparable.** At 4-bit the model makes different
+  errors; the project's own GPQA study at 2 bit (repo `bench/2Bit`) showed that
+  lower-bit quants can degrade quality *through reasoning-loop fragility*, so the
+  effect of a routing change can shift with the quant.
+- **Token counts are not directly comparable either** — trajectory length depends on
+  the quantized weights, and the option order in the paper's harness is not
+  reconstructible from the published data.
+
+How to read the numbers:
+
+| comparison | quant-controlled? | meaning |
+|---|---|---|
+| **our liquid vs our stock (Q4)** | ✅ yes | the real replication test of the paper's claim |
+| our liquid vs paper exp20 / top-8 (Q6) | ❌ no | directional only: feature vs feature across quants |
+
+The quant-controlled A/B (stock run at the end of this series) is the one that can
+confirm or refute "succinct convergence" for the liquid expansion under this
+configuration.
+
+## Interim results — snapshot at 191/714 (27%)
+
+Same 191 questions, greedy, thinking, 4 concurrent sessions:
+
+| run | quant | correct | accuracy | mean tokens |
+|---|---|---|---|---|
+| liquid 5–35 | **Q4** | 156/191 | 81.7% | 2813 |
+| paper exp20 gate[27–39] | Q6 | 161/191 | 84.3% | 2441 |
+| paper native top-8 | Q6 | 154/191 | 80.6% | 2712 |
+
+Paired (net = only-A − only-B) and ties-only tokens:
+
+| comparison | net | ties-only tokens | cheaper on |
+|---|---|---|---|
+| liquid vs exp20 | −5 (22/27) | +6.7% | 32% |
+| liquid vs top-8 | +2 (31/29) | +0.4% | 35% |
+| exp20 vs top-8 (paper's own effect, Q6) | +7 (12/5) | **−10.7%** | **63%** |
+
+Per-subject (liquid − top-8): business **+5.9 pp**, psychology **+3.9 pp**,
+biology **−7.9 pp**, law ±0.0 pp.
+
+Read: the paper's own effect is visible in its Q6 data (exp20 beats top-8 by +7
+questions while spending −10.7% tokens on ties); our uncalibrated liquid sits above
+the top-8 baseline on accuracy but does not yet save tokens vs it, consistently with
+its saturation at the band topE. The Q6→Q4 gap is part of every cross-quant delta
+above.
 
 ## Risultati
 

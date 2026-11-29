@@ -291,8 +291,12 @@ ggml_tensor * agrilla_moe_liquid_index_series(
         index = AGRILLA_LIQUID_TAIL_REL;   // no full distribution available
     }
 
-    // [rank, token]
-    ggml_tensor * w2 = ggml_reshape_2d(ctx0, weights, n_max, n_tokens);
+    // [rank, token]; the selection may be shorter than n_max (the layer looping asks
+    // the single check at budget K with the native top-K weights): the checks only
+    // need the ranks up to K - 1 + n_checks
+    const int64_t n_rows = weights->ne[1];
+    GGML_ASSERT(k_native >= 1 && k_native - 1 + n_checks <= n_rows);
+    ggml_tensor * w2 = ggml_reshape_2d(ctx0, weights, n_rows, n_tokens);
 
     if (index == AGRILLA_LIQUID_TAIL_REL || index == AGRILLA_LIQUID_TAIL) {
         // cum[j] = mass of ranks 0..j; at budget n the mass kept is cum[n-1] and the

@@ -183,6 +183,7 @@ static void test_indices_vs_reference() {
     }
     // ggml layouts: weights [1, rank, token], probs [1, expert, token]
     for (int64_t t = 0; t < n_tokens; ++t) {
+        // ggml [1, rank/expert, n_tokens]: axis 0 is the innermost, so the ranks of a token are adjacent
         for (int64_t j = 0; j < n_max; ++j)    wf[t * n_max + j]      = (float) w[t * n_max + j];
         for (int64_t e = 0; e < n_expert; ++e) pf[t * n_expert + e]   = (float) p[t * n_expert + e];
     }
@@ -201,7 +202,7 @@ static void test_indices_vs_reference() {
             std::vector<double> pr(p.begin() + t * n_expert, p.begin() + (t + 1) * n_expert);
             for (int64_t i = 0; i < n_max - k; ++i) {
                 const double ref = ref_index(index, wr, pr, k + i);
-                const float got = iv[i * n_tokens + t];   // [checks, tokens]: check-major
+                const float got = iv[t * (n_max - k) + i];   // [checks, tokens], axis 0 (check) innermost
                 max_err = std::max(max_err, std::fabs(got - (float) ref));
                 if (got < -1e-6f || got > 1.0f + 1e-6f) in_range = false;
             }
@@ -241,13 +242,16 @@ static void test_loop_wrapper() {
     // routers: token 0 -> idx0 high, idx1 low (1 turn); token 1 -> high, high (2 turns); token 2 -> low (0 turns)
     const float hi[4]  = { 0.2f, 0.2f, 0.2f, 0.2f };          // tail 0.2 / p_last 0.2 = 1.0
     const float lo[4]  = { 0.5f, 0.2f, 0.15f, 0.14f };        // tail 0.01 / 0.14 = 0.07
+    // [1, K, n_tokens]: element (j, t) at t * K + j (axis 0 innermost)
     std::vector<float> r0, r1, r2;
     for (int t = 0; t < 3; ++t) {
         const float * a = (t == 2) ? lo : hi;
-        for (int j = 0; j < 4; ++j) r0.push_back(a[j]);
         const float * b = (t == 0 || t == 2) ? lo : hi;
-        for (int j = 0; j < 4; ++j) r1.push_back(b[j]);
-        for (int j = 0; j < 4; ++j) r2.push_back(lo[j]);
+        for (int j = 0; j < 4; ++j) {
+            r0.push_back(a[j]);
+            r1.push_back(b[j]);
+            r2.push_back(lo[j]);
+        }
     }
     driven_block blk;
     blk.scale = { 1.0f, 0.5f, -0.25f };
@@ -292,9 +296,9 @@ static void test_loop_wrapper() {
     // scalar reference
     auto norm_row = [&](const std::vector<float> & x, int t, std::vector<float> & out) {
         double s = 0.0;
-        for (int64_t i = 0; i < n_embd; ++i) s += (double) x[i * 3 + t] * x[i * 3 + t];
+        for (int64_t i = 0; i < n_embd; ++i) s += (double) x[t * n_embd + i] * x[t * n_embd + i];
         const float rms = (float) std::sqrt(s / n_embd + 1e-5);
-        for (int64_t i = 0; i < n_embd; ++i) out[i * 3 + t] = x[i * 3 + t] / rms * mwf[i];
+        for (int64_t i = 0; i < n_embd; ++i) out[t * n_embd + i] = x[t * n_embd + i] / rms * mwf[i];
     };
     std::vector<float> x0(n_embd * 3), acc(n_embd * 3), tot(n_embd * 3), xi(n_embd * 3), yi(n_embd * 3);
     norm_row(rawf, 0, x0); norm_row(rawf, 1, x0); norm_row(rawf, 2, x0);
@@ -305,7 +309,7 @@ static void test_loop_wrapper() {
         for (int64_t i = 0; i < n_embd * 3; ++i) yi[i] = xi[i] * blk.scale[rep];
         for (int t = 0; t < 3; ++t) {
             if (!flag[t][rep - 1]) continue;
-            for (int64_t i = 0; i < n_embd; ++i) tot[i * 3 + t] += yi[i * 3 + t];
+            for (int64_t i = 0; i < n_embd; ++i) tot[t * n_embd + i] += yi[t * n_embd + i];
         }
         for (int64_t i = 0; i < n_embd * 3; ++i) acc[i] = rawf[i] + tot[i];
     }
@@ -339,7 +343,7 @@ static void test_loop_wrapper() {
         for (int64_t i = 0; i < n_embd * 3; ++i) yi[i] = xi[i] * blk.scale[rep] * alpha;
         for (int t = 0; t < 3; ++t) {
             if (!flag[t][rep - 1]) continue;
-            for (int64_t i = 0; i < n_embd; ++i) tot[i * 3 + t] += yi[i * 3 + t];
+            for (int64_t i = 0; i < n_embd; ++i) tot[t * n_embd + i] += yi[t * n_embd + i];
         }
         for (int64_t i = 0; i < n_embd * 3; ++i) acc[i] = rawf[i] + tot[i];
     }

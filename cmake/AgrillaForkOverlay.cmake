@@ -73,15 +73,35 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         endif()
     endif()
     if (NOT agrilla_copied)
-        file(COPY "${fork_dir}/" DESTINATION "${overlay_dir}"
-                PATTERN ".git"     EXCLUDE
-                PATTERN ".vast"    EXCLUDE
-                PATTERN ".github"  EXCLUDE
-                PATTERN "media"    EXCLUDE
-                PATTERN "build*"   EXCLUDE
-                PATTERN "*.gguf"   EXCLUDE
-                PATTERN "llama-graph.cpp"   EXCLUDE
-                PATTERN "llama-context.cpp" EXCLUDE)
+        # no usable git: recursive listing with explicit filters (untracked build
+        # trees, VCS/metadata folders, model files, the two patched sources).
+        # Only DIRECTORIES named build* are dropped: common/build-info.cpp.in is not.
+        file(GLOB_RECURSE agrilla_all_files RELATIVE "${fork_dir}" LIST_DIRECTORIES false "${fork_dir}/*")
+        set(agrilla_files "")
+        foreach (agrilla_f IN LISTS agrilla_all_files)
+            if (agrilla_f MATCHES "(^|/)\\.git/" OR
+                agrilla_f MATCHES "(^|/)\\.vast/" OR
+                agrilla_f MATCHES "(^|/)\\.github/" OR
+                agrilla_f MATCHES "(^|/)media/" OR
+                agrilla_f MATCHES "(^|/)build[^/]*/" OR
+                agrilla_f MATCHES "\\.gguf$" OR
+                agrilla_f MATCHES "^src/llama-graph\\.cpp$" OR
+                agrilla_f MATCHES "^src/llama-context\\.cpp$")
+                continue()
+            endif()
+            string(APPEND agrilla_files "${agrilla_f}\n")
+        endforeach()
+        file(WRITE "${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt" "${agrilla_files}")
+        execute_process(
+            COMMAND tar -cf - -C "${fork_dir}" "--files-from=${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt"
+            COMMAND tar -xf - -C "${overlay_dir}"
+            RESULT_VARIABLE agrilla_tar_rc
+            ERROR_VARIABLE  agrilla_tar_err)
+        if (NOT agrilla_tar_rc EQUAL 0)
+            message(FATAL_ERROR "AgrillaMoE overlay: copy of the fork failed (${agrilla_tar_err}); "
+                                "a working git or tar is required")
+        endif()
+        message(STATUS "AgrillaMoE overlay: fork copied without git (filtered recursive listing)")
     endif()
 
     # ---- 2) src/llama-graph.cpp

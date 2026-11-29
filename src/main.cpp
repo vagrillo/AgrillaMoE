@@ -759,6 +759,11 @@ static void wait_server_and_open(std::string host, int port) {
 // (moe-ext/agrilla-moe-ext.cpp). Everything is validated here, against the model
 // geometry, before the server starts.
 
+using agrilla::trim;
+using agrilla::have_flag;
+using agrilla::get_flag_value;
+using agrilla::gguf_probe_moe;
+
 static void put_env(const char * name, const std::string & value) {
 #ifdef _WIN32
     _putenv_s(name, value.c_str());

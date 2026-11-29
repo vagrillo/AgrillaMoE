@@ -31,6 +31,8 @@
 #include <thread>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 namespace fs = std::filesystem;
 
@@ -59,7 +61,10 @@ namespace fs = std::filesystem;
 // entry point del server, fornito da llama-server-impl (tools/server/server.cpp)
 int llama_server(int argc, char ** argv);
 
-#define AGRILLA_VERSION      "1.0.1"
+// liquid expansion / layer looping: only the header-only parts (index names, band struct)
+#include "agrilla-moe-ext.h"
+
+#define AGRILLA_VERSION      "1.1.0"
 #define AGRILLA_DEFAULT_HOST "127.0.0.1"
 #define AGRILLA_DEFAULT_PORT "8071"
 #define AGRILLA_HF_REPO      "unsloth/Qwen3.6-35B-A3B-GGUF"
@@ -319,7 +324,9 @@ static bool gguf_probe_moe(const std::string & path, int64_t & expert_count,
                 return key.size() >= s.size() && key.compare(key.size() - s.size(), s.size(), s) == 0;
             };
             bool want_arch    = key == "general.architecture";
-            bool want_used    = !want_arch && ends(".expert_count_used");
+            // top-K nativo: ".expert_used_count" (standard GGUF) or ".expert_count_used"
+            // (per-layer array of the heterogeneous models: the MAX is taken below)
+            bool want_used    = !want_arch && (ends(".expert_count_used") || ends(".expert_used_count"));
             bool want_count   = !want_arch && !want_used && ends(".expert_count");
             bool want_blocks  = !want_arch && !want_used && !want_count && ends(".block_count");
             if (want_arch) {
@@ -748,6 +755,312 @@ static void wait_server_and_open(std::string host, int port) {
 
 } // namespace agrilla
 
+// ---------------------------------------------------------------- MoE ext --
+// Liquid expansion (--moe-liquid*) and layer looping (--moe-loop*): AgrillaMoE
+// flags translated into the environment variables read by the fork overlay
+// (moe-ext/agrilla-moe-ext.cpp). Everything is validated here, against the model
+// geometry, before the server starts.
+
+using agrilla::trim;
+using agrilla::have_flag;
+using agrilla::get_flag_value;
+using agrilla::gguf_probe_moe;
+
+static void put_env(const char * name, const std::string & value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+
+static std::string fmt_f(float v) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%g", (double) v);
+    return buf;
+}
+
+// "S-E[,S-E...]": inclusive 0-based layer ranges (E = -1: last layer)
+static bool parse_layer_ranges(const std::string & spec, std::vector<std::pair<int, int>> & out) {
+    size_t pos = 0;
+    while (true) {
+        const size_t nxt = spec.find(',', pos);
+        const std::string item = trim(spec.substr(pos, nxt == std::string::npos ? std::string::npos : nxt - pos));
+        int s = 0, e = -1;
+        if (item.empty() || sscanf(item.c_str(), "%d-%d", &s, &e) != 2 || s < 0 || (e < s && e != -1)) {
+            return false;
+        }
+        out.emplace_back(s, e);
+        if (nxt == std::string::npos) break;
+        pos = nxt + 1;
+    }
+    return true;
+}
+
+// rules file of the liquid expansion (same schema as AgrimlxO):
+//   {"index": "tail_rel", "bands": [{"start": 2, "end": 13, "perp_t": 0.8, "perp_next": 0.7, "top_e": 10}, ...]}
+//   ("layers": [start, end] is accepted for start/end, "threshold" for perp_t)
+static bool load_liquid_rules(const std::string & path, std::vector<agrilla::agrilla_liquid_band> & bands,
+                              agrilla::agrilla_liquid_index & index, std::string & err) {
+    std::ifstream in(path);
+    if (!in) {
+        err = "file non leggibile";
+        return false;
+    }
+    const nlohmann::json j = nlohmann::json::parse(in, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        err = "non e' un oggetto JSON valido";
+        return false;
+    }
+    const auto it = j.find("index");
+    if (it != j.end()) {
+        if (!it->is_string() || !agrilla::agrilla_moe_liquid_parse_index(it->get<std::string>(), index)) {
+            err = "indice sconosciuto '" + it->dump() + "' (tail_rel, tail, entropy, kept_entropy, eff)";
+            return false;
+        }
+    }
+    const auto bi = j.find("bands");
+    if (bi == j.end() || !bi->is_array() || bi->empty()) {
+        err = "'bands' mancante o vuoto";
+        return false;
+    }
+    size_t i = 0;
+    for (const auto & b : *bi) {
+        const std::string tag = "banda " + std::to_string(i);
+        if (!b.is_object()) {
+            err = tag + ": non e' un oggetto";
+            return false;
+        }
+        agrilla::agrilla_liquid_band band;
+        const auto layers = b.find("layers");
+        const auto is_int = [](const nlohmann::json & v) { return v.is_number_integer(); };
+        if (layers != b.end()) {
+            if (!layers->is_array() || layers->size() != 2 || !is_int((*layers)[0]) || !is_int((*layers)[1])) {
+                err = tag + ": 'layers' deve essere [start, end]";
+                return false;
+            }
+            band.start = (*layers)[0].get<int>();
+            band.end   = (*layers)[1].get<int>();
+        } else {
+            const auto s = b.find("start");
+            const auto e = b.find("end");
+            if (s == b.end() || e == b.end() || !is_int(*s) || !is_int(*e)) {
+                err = tag + ": servono 'start' ed 'end' (oppure 'layers')";
+                return false;
+            }
+            band.start = s->get<int>();
+            band.end   = e->get<int>();
+        }
+        const auto num = [&](const char * key, const char * alias, float & out, bool required) -> bool {
+            const auto k = b.find(key);
+            const auto a = alias ? b.find(alias) : b.end();
+            if (k == b.end() && a == b.end()) {
+                if (required) {
+                    err = tag + ": manca '" + std::string(key) + "'";
+                    return false;
+                }
+                return true;
+            }
+            const nlohmann::json & v = k != b.end() ? *k : *a;
+            if (!v.is_number()) {
+                err = tag + ": '" + std::string(key) + "' deve essere un numero";
+                return false;
+            }
+            out = v.get<float>();
+            return true;
+        };
+        if (!num("perp_t", "threshold", band.perp_t, false)) return false;
+        band.perp_next = band.perp_t;
+        if (!num("perp_next", nullptr, band.perp_next, false)) return false;
+        const auto te = b.find("top_e");
+        if (te == b.end() || !te->is_number_integer()) {
+            err = tag + ": serve 'top_e' (intero)";
+            return false;
+        }
+        band.top_e = te->get<int>();
+        bands.push_back(band);
+        ++i;
+    }
+    return true;
+}
+
+// bands inside the layer range, no overlap, thresholds in [0, 1], topE in [K, expert_count]
+static bool validate_liquid_bands(const std::vector<agrilla::agrilla_liquid_band> & bands,
+                                  int64_t n_layer, int64_t k, int64_t n_expert, std::string & err) {
+    std::vector<int> owner((size_t) n_layer, -1);
+    for (size_t i = 0; i < bands.size(); ++i) {
+        const auto & b = bands[i];
+        const std::string tag = "banda " + std::to_string(b.start) + "-" + std::to_string(b.end);
+        if (b.start < 0 || b.end < b.start || b.end >= (int) n_layer) {
+            err = tag + " fuori dal range dei layer [0, " + std::to_string(n_layer - 1) + "]";
+            return false;
+        }
+        for (int l = b.start; l <= b.end; ++l) {
+            if (owner[(size_t) l] >= 0) {
+                err = "layer " + std::to_string(l) + " coperto da piu' di una banda";
+                return false;
+            }
+            owner[(size_t) l] = (int) i;
+        }
+        if (b.perp_t < 0.0f || b.perp_t > 1.0f || b.perp_next < 0.0f || b.perp_next > 1.0f) {
+            err = tag + ": le soglie devono stare in [0, 1]";
+            return false;
+        }
+        if (b.top_e < (int) k || b.top_e > (int) n_expert) {
+            err = tag + ": top_e " + std::to_string(b.top_e) + " fuori da [" + std::to_string(k) +
+                  ", " + std::to_string(n_expert) + "] (top-K nativo, expert_count)";
+            return false;
+        }
+    }
+    return true;
+}
+
+// false = invalid request (the reason has been printed); `summary` describes what was configured
+static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path, std::string & summary) {
+    using agrilla::agrilla_liquid_band;
+    using agrilla::agrilla_liquid_index;
+    using agrilla::AGRILLA_LIQUID_TAIL_REL;
+
+    const bool f_liquid      = have_flag(argc, argv, {"--moe-liquid"});
+    const bool f_liquid_file = have_flag(argc, argv, {"--moe-liquid-rules"});
+    const bool f_liquid_idx  = have_flag(argc, argv, {"--moe-liquid-index"});
+    const bool f_loop        = have_flag(argc, argv, {"--moe-loop"});
+    const bool any_liquid    = f_liquid || f_liquid_file || f_liquid_idx;
+    if (!any_liquid && !f_loop) {
+        return true;
+    }
+
+    // the liquid expansion replaces the static budget and the dynamic pruning
+    if (any_liquid && have_flag(argc, argv, {
+            "--moe-experts", "--q35-experts", "--moe-experts-add",
+            "--moe-expert-threshold", "--q35-expert-threshold", "--moe-reduce"})) {
+        printf("[AgrillaMoE] ERRORE: --moe-liquid e' mutuamente esclusivo con --moe-experts, --moe-experts-add,\n"
+               "                     --moe-expert-threshold e --moe-reduce\n");
+        return false;
+    }
+    if (f_loop && have_flag(argc, argv, {"--moe-reduce"})) {
+        printf("[AgrillaMoE] ERRORE: --moe-loop e' mutuamente esclusivo con --moe-reduce\n");
+        return false;
+    }
+
+    // both features need the model geometry
+    int64_t ec = 0, eu = 0, bc = 0;
+    std::string garch;
+    if (model_path.empty() || !gguf_probe_moe(model_path, ec, eu, bc, garch) || ec <= 0 || eu <= 0 || bc <= 0) {
+        printf("[AgrillaMoE] ERRORE: --moe-liquid / --moe-loop richiedono un modello MoE\n"
+               "                     (metadati expert_count / expert_count_used / block_count assenti in '%s')\n",
+               model_path.c_str());
+        return false;
+    }
+
+    // knobs shared with the static expansion
+    const bool        no_decay    = have_flag(argc, argv, {"--moe-no-expert-decay", "--q35-no-expert-decay"});
+    const bool        decay_given = have_flag(argc, argv, {"--moe-expert-decay-end"});
+    const std::string decay_v     = get_flag_value(argc, argv, {"--moe-expert-decay-end"}, "");
+
+    if (any_liquid) {
+        std::vector<agrilla_liquid_band> bands;
+        agrilla_liquid_index index = AGRILLA_LIQUID_TAIL_REL;
+        if (f_liquid_file) {
+            const std::string rf = get_flag_value(argc, argv, {"--moe-liquid-rules"}, "");
+            std::string err;
+            if (!load_liquid_rules(rf, bands, index, err)) {
+                printf("[AgrillaMoE] ERRORE: regole liquid '%s': %s\n", rf.c_str(), err.c_str());
+                return false;
+            }
+        } else {
+            // the static rules of the experiment notes (Qwen3.6-35B-A3B: 40 layers, top-8 of 256)
+            bands = { { 2, 13, 0.80f, 0.70f, 10 }, { 14, 27, 0.60f, 0.60f, 12 }, { 28, 39, 0.50f, 0.50f, 20 } };
+        }
+        if (f_liquid_idx) {
+            const std::string n = get_flag_value(argc, argv, {"--moe-liquid-index"}, "");
+            if (!agrilla::agrilla_moe_liquid_parse_index(n, index)) {
+                printf("[AgrillaMoE] ERRORE: indice liquid sconosciuto '%s' (tail_rel, tail, entropy, kept_entropy, eff)\n", n.c_str());
+                return false;
+            }
+        }
+        std::string err;
+        if (!validate_liquid_bands(bands, bc, eu, ec, err)) {
+            printf("[AgrillaMoE] ERRORE: regole liquid non valide per questo modello (%lld layer, top-%lld di %lld esperti): %s\n",
+                   (long long) bc, (long long) eu, (long long) ec, err.c_str());
+            return false;
+        }
+        if (have_flag(argc, argv, {"--moe-expert-layer-start", "--moe-expert-layer-end"})) {
+            printf("[AgrillaMoE] attenzione: con --moe-liquid i layer sono decisi dalle bande, --moe-expert-layer-start/end ignorati\n");
+        }
+
+        put_env("LLAMA_MOE_LIQUID", "1");
+        put_env("LLAMA_MOE_LIQUID_INDEX", agrilla::agrilla_moe_liquid_index_name(index));
+        std::string enc;
+        for (size_t i = 0; i < bands.size(); ++i) {
+            const auto & b = bands[i];
+            enc += (i ? "," : "") + std::to_string(b.start) + "-" + std::to_string(b.end) + ":" +
+                   fmt_f(b.perp_t) + ":" + fmt_f(b.perp_next) + ":" + std::to_string(b.top_e);
+        }
+        put_env("LLAMA_MOE_LIQUID_BANDS", enc);
+        if (decay_given) put_env("LLAMA_MOE_LIQUID_DECAY_END", decay_v);
+        if (no_decay)    put_env("LLAMA_MOE_LIQUID_NO_DECAY", "1");
+        put_env("LLAMA_MOE_LIQUID_RENORM", get_flag_value(argc, argv, {"--moe-expert-renorm"}, "auto"));
+
+        summary = "liquid expansion: indice " + std::string(agrilla::agrilla_moe_liquid_index_name(index)) +
+                  ", " + std::to_string(bands.size()) + " bande " + enc;
+    }
+
+    if (f_loop) {
+        const std::string n_s = get_flag_value(argc, argv, {"--moe-loop"}, "");
+        const int n = atoi(n_s.c_str());
+        if (n < 1 || n > 32) {
+            printf("[AgrillaMoE] ERRORE: --moe-loop N deve stare in [1, 32] (trovato '%s')\n", n_s.c_str());
+            return false;
+        }
+        const std::string layers = get_flag_value(argc, argv, {"--moe-loop-layers"}, "0--1");
+        std::vector<std::pair<int, int>> ranges;
+        if (!parse_layer_ranges(layers, ranges)) {
+            printf("[AgrillaMoE] ERRORE: --moe-loop-layers non valido '%s' (atteso S-E o S-E,S-E...: es. 25-39)\n", layers.c_str());
+            return false;
+        }
+        for (const auto & r : ranges) {
+            if (r.first >= (int) bc || (r.second >= 0 && r.second >= (int) bc)) {
+                printf("[AgrillaMoE] ERRORE: --moe-loop-layers '%s' oltre l'ultimo layer del modello (%lld)\n",
+                       layers.c_str(), (long long) (bc - 1));
+                return false;
+            }
+        }
+        agrilla_liquid_index index = AGRILLA_LIQUID_TAIL_REL;
+        const std::string idx_s = get_flag_value(argc, argv, {"--moe-loop-index"}, "tail_rel");
+        if (!agrilla::agrilla_moe_liquid_parse_index(idx_s, index)) {
+            printf("[AgrillaMoE] ERRORE: indice dello looping sconosciuto '%s' (tail_rel, tail, entropy, kept_entropy, eff)\n", idx_s.c_str());
+            return false;
+        }
+        const bool t0_given = have_flag(argc, argv, {"--moe-loop-threshold"});
+        const bool tn_given = have_flag(argc, argv, {"--moe-loop-threshold-next"});
+        const float t0 = atof(get_flag_value(argc, argv, {"--moe-loop-threshold"}, "0.5").c_str());
+        const float tn = atof(get_flag_value(argc, argv, {"--moe-loop-threshold-next"}, fmt_f(t0)).c_str());
+        if (t0 < 0.0f || t0 > 1.0f || tn < 0.0f || tn > 1.0f) {
+            printf("[AgrillaMoE] ERRORE: le soglie del looping devono stare in [0, 1] (--moe-loop-threshold %g, --moe-loop-threshold-next %g)\n",
+                   (double) t0, (double) tn);
+            return false;
+        }
+        (void) t0_given;
+        (void) tn_given;
+
+        put_env("LLAMA_MOE_LOOP", std::to_string(n));
+        put_env("LLAMA_MOE_LOOP_LAYERS", layers);
+        put_env("LLAMA_MOE_LOOP_INDEX", agrilla::agrilla_moe_liquid_index_name(index));
+        put_env("LLAMA_MOE_LOOP_T0", fmt_f(t0));
+        put_env("LLAMA_MOE_LOOP_TNEXT", fmt_f(tn));
+        const bool loop_decay = decay_given && !no_decay;
+        if (loop_decay) put_env("LLAMA_MOE_LOOP_DECAY_END", decay_v);
+
+        if (!summary.empty()) summary += " + ";
+        summary += "layer looping: max " + std::to_string(n) + " ripetizioni del blocco esperti su layer " + layers +
+                   ", turni da perplexity del router (" + idx_s + ": > " + fmt_f(t0) + " al primo, > " + fmt_f(tn) + " ai successivi)" +
+                   (loop_decay ? ", ripetizioni con decay 0.99.." + decay_v : ", ripetizioni a peso pieno");
+    }
+
+    return true;
+}
+
 // -------------------------------------------------------------------- main --
 
 int main(int argc, char ** argv) {
@@ -826,6 +1139,11 @@ int main(int argc, char ** argv) {
         if (t == "--agrilla-models-dir" || t == "--models-dir" ||
             t.rfind("--moe-reduce=", 0) == 0 || t.rfind("--moe-reduce-layers=", 0) == 0) { continue; }
         if (t == "--moe-reduce" || t == "--moe-reduce-layers") { ++i; continue; }   // salta anche il valore
+        // liquid expansion / layer looping: tradotti in env-var da setup_moe_ext()
+        if (t.rfind("--moe-liquid", 0) == 0 || t.rfind("--moe-loop", 0) == 0) {
+            if (t != "--moe-liquid" && t.find('=') == std::string::npos) { ++i; }   // salta anche il valore
+            continue;
+        }
         clean.push_back(t);
     }
 
@@ -901,7 +1219,9 @@ int main(int argc, char ** argv) {
             "--moe-experts", "--q35-experts", "--moe-experts-add",
             "--moe-expert-threshold", "--q35-expert-threshold",
             "--moe-expert-decay-end", "--moe-no-expert-decay", "--q35-no-expert-decay",
-            "--moe-expert-renorm", "--moe-expert-layer-start", "--moe-expert-layer-end"})) {
+            "--moe-expert-renorm", "--moe-expert-layer-start", "--moe-expert-layer-end",
+            "--moe-liquid", "--moe-liquid-rules", "--moe-liquid-index",
+            "--moe-loop", "--moe-loop-layers", "--moe-loop-index", "--moe-loop-threshold", "--moe-loop-threshold-next"})) {
         int64_t ec = 0, eu = 0, bc = 0;
         std::string garch;
         bool readable = !mp.empty() && gguf_probe_moe(mp, ec, eu, bc, garch);
@@ -955,6 +1275,20 @@ int main(int argc, char ** argv) {
             }
             moe_summary = "esperti 20, soglia 0.80 (MoE a " + std::to_string(bc) +
                           " livelli: range 25-39 del 35B non applicato)";
+        }
+    }
+
+    // ---- liquid expansion / layer looping: flag AgrillaMoE -> env del modulo moe-ext
+    {
+        std::string moe_ext_summary;
+        if (!setup_moe_ext(argc, argv, mp, moe_ext_summary)) {
+            return 1;
+        }
+        if (!moe_ext_summary.empty()) {
+            // keep the static-expansion profile in brackets when one is in force
+            // (a static profile on other layers, or one that could not be injected)
+            const bool keep = opt_moe_on && moe_summary != "configurazione utente";
+            moe_summary = moe_ext_summary + (keep ? " [" + moe_summary + "]" : "");
         }
     }
 

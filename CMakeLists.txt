@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14...3.28)
-project(AgrillaMoE VERSION 1.0.1 LANGUAGES C CXX)
+project(AgrillaMoE VERSION 1.1.0 LANGUAGES C CXX)
 
 # AgrillaMoE — server di inferenza dedicato a Qwen3.6-35B-A3B (GGUF Unsloth)
 # basato sul fork llama.cpp "moe-expansion" (github.com/vagrillo/llama.cpp).
@@ -81,16 +81,67 @@ if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded" CACHE STRING "runtime MT statico")
 endif()
 
-add_subdirectory("${AGRILLA_LLAMA_DIR}" llama.cpp EXCLUDE_FROM_ALL)
+# ---- fork overlay: the checkout is never modified. cmake/AgrillaForkOverlay.cmake
+#      copies it into the build directory and applies the anchored edits of the MoE
+#      extensions (liquid expansion, layer looping); the configure step fails with
+#      the edit name if the fork moved away from an anchor
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/AgrillaForkOverlay.cmake")
+agrilla_fork_overlay("${AGRILLA_LLAMA_DIR}" "${CMAKE_BINARY_DIR}/llama.cpp-agrilla" AGRILLA_OVERLAY_DIR)
+
+# build info of the fork (the overlay carries no .git): commit and build number
+# come from the original checkout, so --version keeps naming the fork revision
+if (NOT DEFINED LLAMA_BUILD_COMMIT)
+    execute_process(COMMAND git -C "${AGRILLA_LLAMA_DIR}" rev-parse --short HEAD
+            OUTPUT_VARIABLE agrilla_fork_commit ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if (agrilla_fork_commit)
+        set(LLAMA_BUILD_COMMIT "${agrilla_fork_commit}" CACHE STRING "llama: commit hash")
+    endif()
+endif()
+if (NOT DEFINED LLAMA_BUILD_NUMBER)
+    execute_process(COMMAND git -C "${AGRILLA_LLAMA_DIR}" rev-list --count HEAD
+            OUTPUT_VARIABLE agrilla_fork_count ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if (agrilla_fork_count)
+        set(LLAMA_BUILD_NUMBER "${agrilla_fork_count}" CACHE STRING "llama: build number")
+    endif()
+endif()
+
+add_subdirectory("${AGRILLA_OVERLAY_DIR}" llama.cpp EXCLUDE_FROM_ALL)
+
+# the extension module is called from the patched build_moe_ffn / llama-context
+if (NOT TARGET llama)
+    message(FATAL_ERROR "AgrillaMoE: target llama non trovato nel fork (LLAMA_BUILD_COMMON/LLAMA_STANDALONE)")
+endif()
+target_sources(llama PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/moe-ext/agrilla-moe-ext.cpp")
+target_include_directories(llama PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/moe-ext")
 
 add_executable(agrillamoe src/main.cpp)
 target_compile_features(agrillamoe PRIVATE cxx_std_17)
 if(MSVC)
     target_compile_options(agrillamoe PRIVATE /utf-8)
 endif()
+# main.cpp only needs the header-only parts of the module (index names, config structs)
+target_include_directories(agrillamoe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/moe-ext")
 target_link_libraries(agrillamoe PRIVATE llama-server-impl)
 if(WIN32)
     target_link_libraries(agrillamoe PRIVATE shell32 ws2_32)
 endif()
 
 install(TARGETS agrillamoe RUNTIME)
+
+# ---- unit test of the extension module (CPU ggml only, no model needed):
+#      cmake --build <build> --target agrillamoe-moe-ext-test && ctest -R moe-ext
+enable_testing()
+add_executable(agrillamoe-moe-ext-test EXCLUDE_FROM_ALL
+    tests/test-moe-ext.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/moe-ext/agrilla-moe-ext.cpp")
+target_compile_features(agrillamoe-moe-ext-test PRIVATE cxx_std_17)
+if(MSVC)
+    target_compile_options(agrillamoe-moe-ext-test PRIVATE /utf-8)
+else()
+    target_compile_options(agrillamoe-moe-ext-test PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+target_include_directories(agrillamoe-moe-ext-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/moe-ext" "${AGRILLA_OVERLAY_DIR}/ggml/include")
+target_link_libraries(agrillamoe-moe-ext-test PRIVATE ggml-cpu ggml-base)
+add_test(NAME moe-ext COMMAND agrillamoe-moe-ext-test)
+

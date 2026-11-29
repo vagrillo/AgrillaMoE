@@ -89,7 +89,8 @@ if ($ForkCommit) { $ExtraDefs += " -DLLAMA_BUILD_COMMIT=$ForkCommit" }
 Write-Host "fork:        build $ForkBuildNumber$(if ($ForkCommit) { ", commit $ForkCommit" })"
 
 # ---- backend aggiuntivi: Vulkan (NVIDIA+AMD+Intel) e HIP/ROCm (AMD) ----
-$ExtraDefs = ""
+# Disabilita UI precompilata: il fork non ha asset corrispondenti su HF
+$ExtraDefs = " -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF"
 if ($Vulkan -eq 1) {
     $Vsdk = $env:VULKAN_SDK
     if (-not $Vsdk) {

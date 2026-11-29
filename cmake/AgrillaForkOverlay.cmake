@@ -46,6 +46,11 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     #         a network/9p mount and would drag untracked build trees along).
     #         The two patched files are left out on purpose: they are generated
     #         below, so their timestamps only change when their content changes.
+    # the tracked-file list lives in the build tree (script mode has no CMAKE_BINARY_DIR:
+    # fall back to the parent of the overlay so nothing lands in the source tree)
+    if (NOT CMAKE_BINARY_DIR)
+        set(CMAKE_BINARY_DIR "${overlay_dir}/..")
+    endif()
     file(REMOVE_RECURSE "${overlay_dir}")
     file(MAKE_DIRECTORY "${overlay_dir}")
     set(agrilla_copied FALSE)

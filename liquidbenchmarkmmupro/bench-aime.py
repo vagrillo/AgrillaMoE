@@ -17,6 +17,10 @@ import urllib.request
 def extract_answer(text: str) -> str:
     if not text:
         return ""
+    # con il reasoning budget forzato il content contiene </think>: pesca la
+    # risposta solo dalla parte finale (evita i \\boxed intermedi del thinking)
+    if "</think>" in text:
+        text = text.rsplit("</think>", 1)[1]
     m = re.findall(r"\\boxed\{([^}]*)\}", text)
     if m:
         return m[-1].strip()

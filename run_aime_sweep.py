@@ -31,8 +31,12 @@ def wait_health(timeout=180):
 def start_server(flags):
     print("  Starting server with flags: " + flags, flush=True)
     os.system("tmux kill-session -t agrilla 2>/dev/null; pkill -9 -f agrillamoe 2>/dev/null; sleep 3")
+    # reasoning budget 30k su cap 32768: il thinking viene chiuso forzatamente (</think>
+    # iniettato) e il modello produce comunque una risposta finale, giusta o sbagliata
     cmd = (f"LLAMA_MOE_EXPERT_STATS_EVERY=128 {BINARY_PATH} -m {MODEL_PATH} "
            f"--host 127.0.0.1 --port {PORT} --no-browser -ngl 99 {flags} "
+           f"--reasoning-budget 30000 "
+           f"--reasoning-budget-message 'Thinking budget nearly exhausted: conclude your reasoning and give the final integer answer now.' "
            f"> /root/logs/server-aime.log 2>&1")
     subprocess.Popen(cmd, shell=True, preexec_fn=os.setsid)
     time.sleep(3)

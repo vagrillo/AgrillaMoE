@@ -1,0 +1,12 @@
+{
+ "tag": "stock-q4-32k",
+ "n": 114,
+ "correct": 78,
+ "accuracy": 0.6842,
+ "tokens_mean": 15399,
+ "tokens_median": 11213,
+ "latency_mean_s": 236.8,
+ "latency_median_s": 165.97,
+ "truncated": 18,
+ "errors": 0
+}

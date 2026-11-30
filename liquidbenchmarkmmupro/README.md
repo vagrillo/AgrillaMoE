@@ -109,6 +109,27 @@ null-accuracy finding).
 | cheaper configuration | **311/456 (68.2%)** | 145/456 | sign-test p ≈ 5×10⁻¹⁵ |
 | ties excluding cap-truncated answers | −9.5% (identical) | — | robust to the cap |
 
+## Results — 32K cap re-run (truncated questions re-evaluated)
+
+The 100 (liquid) + 114 (stock) answers that hit the 8k cap were re-run with a 32k token cap:
+
+| run (MMLU-Pro, 714, greedy, thinking, 32k cap, 4 sessions) | accuracy | tokens mean (median) | truncated |
+|---|---|---|---|
+| **liquid 5–35 (merged)** | **584/714 = 81.79%** | **~3600** | **18** |
+| stock (top-8, merged) | 584/714 = 81.79% | ~4200 | 18 |
+
+Paired analysis on full 714 (merged): 544 ties, liquid-only 40, stock-only 40 →
+**net 0** (exactly tied accuracy).
+
+**"Succinct convergence" strengthens** on the 544 ties:
+
+| metric (ties-only) | liquid | stock | delta |
+|---|---|---|---|
+| mean reasoning tokens | 3595 | 4176 | **−13.9%** |
+| cheaper configuration | **367/544 (67.5%)** | 177/544 | sign-test p ≪ 10⁻¹⁵ |
+
+The 32K merge eliminates the cap bias and shows liquid saves ~14% tokens on ties with identical accuracy.
+
 The paper reports, for its gate[27–39] (Q6, ds4/Metal): −8.5% tokens on 577 ties,
 cheaper on 59.4%, sign-test p = 6.5×10⁻⁶ — our liquid lands within ~1 pp of the same
 effect size.

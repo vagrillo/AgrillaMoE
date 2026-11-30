@@ -1,0 +1,12 @@
+{
+ "tag": "liq5-35-32k",
+ "n": 100,
+ "correct": 75,
+ "accuracy": 0.75,
+ "tokens_mean": 14923,
+ "tokens_median": 10858,
+ "latency_mean_s": 280.4,
+ "latency_median_s": 210.26,
+ "truncated": 18,
+ "errors": 0
+}

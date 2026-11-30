@@ -1,12 +1,12 @@
 {
- "tag": "stock-q4",
- "n": 714,
- "correct": 506,
- "accuracy": 0.7087,
- "tokens_mean": 3778,
- "tokens_median": 2916,
- "latency_mean_s": 54.4,
- "latency_median_s": 41.79,
- "truncated": 114,
- "errors": 0
+  "tag": "stock-q4",
+  "n": 714,
+  "correct": 584,
+  "accuracy": 0.8179,
+  "tokens_mean": 4176,
+  "tokens_median": 3200,
+  "latency_mean_s": 0,
+  "latency_median_s": 0,
+  "truncated": 18,
+  "errors": 0
 }

@@ -38,6 +38,10 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--max-tokens", type=int, default=32768)
     ap.add_argument("--limit", type=int, default=0, help="solo smoke test: primi N problemi")
+    ap.add_argument("--dataset", default="/root/aime2026/train.parquet",
+                    help="parquet con colonne problem_idx/problem/answer")
+    ap.add_argument("--stride", type=int, default=1,
+                    help="prende 1 problema ogni N (campiona sparsi su tutto il set)")
     args = ap.parse_args()
 
     out = Path(f"/root/bench/{args.tag}.jsonl")
@@ -54,6 +58,8 @@ def main():
     df = pd.read_parquet("/root/aime2026/train.parquet")
     problems = [(int(r.problem_idx), str(r.problem), int(r.answer))
                 for r in df.itertuples()]
+    if args.stride > 1:
+        problems = problems[::args.stride]
     if args.limit:
         problems = problems[:args.limit]
     todo = [p for p in problems if p[0] not in done]

@@ -88,7 +88,45 @@ The quant-controlled A/B (stock run at the end of this series) is the one that c
 confirm or refute "succinct convergence" for the liquid expansion under this
 configuration.
 
-## Interim results — snapshot at 191/714 (27%)
+## Results — quant-controlled A/B, full 714 (liquid vs stock, both Q4)
+
+Same model file, same harness, same prompt, same hardware — only the routing changes:
+
+| run (MMLU-Pro, 714, greedy, thinking, 8k cap, 4 sessions) | accuracy | tokens mean (median) | truncated |
+|---|---|---|---|
+| **liquid 5–35** | **510/714 = 71.4%** | **3466 (2659)** | **100** |
+| stock (top-8) | 506/714 = 70.9% | 3778 (2916) | 114 |
+
+Paired analysis (n=714): 456 ties (both correct), liquid-only 54, stock-only 50 →
+**net +4** (binomial p ≈ 0.73: no detectable accuracy change, matching the paper's
+null-accuracy finding).
+
+**"Succinct convergence" replicates** on the 456 ties (quality held constant):
+
+| metric (ties-only) | liquid | stock | delta |
+|---|---|---|---|
+| mean reasoning tokens | 2521 | 2785 | **−9.5%** |
+| cheaper configuration | **311/456 (68.2%)** | 145/456 | sign-test p ≈ 5×10⁻¹⁵ |
+| ties excluding cap-truncated answers | −9.5% (identical) | — | robust to the cap |
+
+The paper reports, for its gate[27–39] (Q6, ds4/Metal): −8.5% tokens on 577 ties,
+cheaper on 59.4%, sign-test p = 6.5×10⁻⁶ — our liquid lands within ~1 pp of the same
+effect size.
+
+**Latency goes the other way on this setup**: ties mean 46 s (liquid) vs 40 s (stock),
++15.6% wall-clock. Liquid evaluates ~13.5 experts/token vs the native 8, so each
+token costs more compute; with fewer tokens but slower ones the net wall-clock depends
+on the engine. The paper measured −10.9% latency on its engine — a single-stream Metal
+run where decode is memory-bound; on this CUDA setup with 4 concurrent sessions the
+extra expert compute is not free. Token count remains the engine-independent metric.
+
+Per-subject (liquid − stock, pp): engineering **+17.6**, math **+7.8**, philosophy +3.9,
+economics/health/CS/other +2.0, biology ±0, business −2.0, law −3.9, physics −3.9,
+chemistry −7.8, psychology −7.8.
+
+For the cross-quant comparison against the paper's Q6 runs, see the caveat above.
+
+## Interim history — snapshot at 191/714 (27%)
 
 Same 191 questions, greedy, thinking, 4 concurrent sessions:
 

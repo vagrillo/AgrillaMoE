@@ -139,6 +139,31 @@ The 32K merge eliminates the cap bias and shows liquid saves ~14% tokens on ties
 
 Stock wins by ~4 pp on GPQA-Diamond at Q4. This contrasts with MMLU-Pro where liquid matches stock after 32K merge. The difference may reflect GPQA's harder reasoning questions where the uncalibrated liquid thresholds (saturating at band topE) add compute without improving router decisions.
 
+## HMMT Feb 2025 — accuracy-discriminating benchmark (budget protocol)
+
+AIME 2026 turned out saturated for this model: with a 30k reasoning budget, stock Q4 scores **29/30 = 96.7%** (0 truncated) vs 63.3% without budget (11 hit the 32k cap with no answer — the model knew the answer, it could not finish thinking in time). At ceiling, 30 items carry zero statistical power, so the math benchmark moved to **HMMT Feb 2025** (MathArena, 30 problems, integer answers, much harder).
+
+Protocol: greedy, native thinking, `--reasoning-budget 16000` on a 32k cap (thinking force-closed → the model always emits a final answer), 4 concurrent sessions.
+
+### Quick feedback (10 problems, stratified stride-3 sample)
+
+| config | accuracy | tokens mean | truncated |
+|---|---|---|---|
+| stock-q4 | 8/10 = 80% | 16 488 | 0 |
+| **liquid-5-35** | **9/10 = 90%** | **16 275** | 0 |
+| liquid-high-threshold | 9/10 = 90% | 18 292 | 1 |
+| exp20-q4 (paper gate[27–39]) | 9/10 = 90% | 16 740 | 0 |
+
+Paired (n=10, deltas are 1-question = 10 pp — not significant, direction only):
+
+| comparison | net | tie-only tokens | cheaper on ties |
+|---|---|---|---|
+| liquid vs stock | +1 (1/0) | +0.6% | 3/8 |
+| exp20 vs stock | +1 (1/0) | −2.9% | 4/8 |
+| liquid vs exp20 | 0 (1/1) | **−3.5%** | **6/8** |
+
+All three expansions beat stock on this sample; liquid-5-35 matches the paper's static exp20 at lower tie-token cost. Full 30 × 8-config sweep running overnight to get significance.
+
 The paper reports, for its gate[27–39] (Q6, ds4/Metal): −8.5% tokens on 577 ties,
 cheaper on 59.4%, sign-test p = 6.5×10⁻⁶ — our liquid lands within ~1 pp of the same
 effect size.

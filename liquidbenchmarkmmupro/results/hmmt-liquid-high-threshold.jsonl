@@ -1,0 +1,10 @@
+{"problem_idx": 1, "pred": "277", "gold": 277, "result": "correct", "tokens": 15157, "latency_s": 260.72, "truncated": false}
+{"problem_idx": 7, "pred": "396", "gold": 396, "result": "correct", "tokens": 16709, "latency_s": 289.16, "truncated": false}
+{"problem_idx": 4, "pred": "70", "gold": 70, "result": "correct", "tokens": 16729, "latency_s": 289.93, "truncated": false}
+{"problem_idx": 10, "pred": "156", "gold": 156, "result": "correct", "tokens": 16890, "latency_s": 293.11, "truncated": false}
+{"problem_idx": 13, "pred": "39", "gold": 39, "result": "correct", "tokens": 17195, "latency_s": 299.32, "truncated": false}
+{"problem_idx": 16, "pred": "178", "gold": 178, "result": "correct", "tokens": 16584, "latency_s": 288.26, "truncated": false}
+{"problem_idx": 19, "pred": "279", "gold": 279, "result": "correct", "tokens": 16893, "latency_s": 293.71, "truncated": false}
+{"problem_idx": 22, "pred": "754", "gold": 754, "result": "correct", "tokens": 16978, "latency_s": 298.82, "truncated": false}
+{"problem_idx": 25, "pred": "850", "gold": 850, "result": "correct", "tokens": 17021, "latency_s": 525.98, "truncated": false}
+{"problem_idx": 28, "pred": "178", "gold": 107, "result": "incorrect", "tokens": 32768, "latency_s": 669.71, "truncated": true}

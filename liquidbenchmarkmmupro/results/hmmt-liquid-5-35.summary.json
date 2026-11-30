@@ -1,0 +1,11 @@
+{
+ "tag": "hmmt-liquid-5-35",
+ "n": 10,
+ "correct": 9,
+ "accuracy": 0.9,
+ "tokens_mean": 16275,
+ "tokens_median": 16832,
+ "latency_mean_s": 268.16,
+ "truncated": 0,
+ "errors": 0
+}

@@ -1,0 +1,116 @@
+{
+    "name": "qwen36-35b-liquid5-35@gpqa_diamond",
+    "dataset_name": "gpqa_diamond",
+    "dataset_pretty_name": "GPQA-Diamond",
+    "dataset_description": "\n## Overview\n\nGPQA (Graduate-Level Google-Proof Q&A) Diamond is a challenging benchmark of 198 multiple-choice questions written by domain experts in biology, physics, and chemistry. The questions are designed to be extremely difficult, requiring PhD-level expertise to answer correctly.\n\n## Task Description\n\n- **Task Type**: Expert-Level Multiple-Choice Q&A\n- **Input**: Graduate-level science question with 4 choices\n- **Output**: Single correct answer letter (A, B, C, or D)\n- **Domains**: Biology, Physics, Chemistry\n\n## Key Features\n\n- 198 questions written and validated by domain PhD experts\n- Questions are \"Google-proof\" - cannot be easily looked up\n- Designed to test deep domain knowledge and reasoning\n- Diamond subset represents the highest quality questions\n- Average human expert accuracy ~65%, non-expert ~34%\n\n## Evaluation Notes\n\n- Default configuration uses **0-shot** or **5-shot** evaluation\n- Supports Chain-of-Thought (CoT) prompting for improved reasoning\n- Answer choices are randomly shuffled during evaluation\n- Only uses train split (validation set is private)\n- Challenging benchmark for measuring expert-level reasoning\n",
+    "model_name": "qwen36-35b-liquid5-35",
+    "score": 0.7929,
+    "metrics": [
+        {
+            "name": "mean_acc",
+            "num": 198,
+            "score": 0.7929,
+            "macro_score": 0.7929,
+            "categories": [
+                {
+                    "name": [
+                        "default"
+                    ],
+                    "num": 198,
+                    "score": 0.7929,
+                    "macro_score": 0.7929,
+                    "subsets": [
+                        {
+                            "name": "default",
+                            "score": 0.7929,
+                            "num": 198,
+                            "is_aggregate": false
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "analysis": "N/A",
+    "perf_metrics": {
+        "summary": {
+            "n_samples": 198,
+            "latency": {
+                "mean": 147.41424,
+                "std": 144.231661,
+                "min": 20.340973,
+                "25%": 69.235673,
+                "50%": 92.822509,
+                "75%": 145.750552,
+                "90%": 340.341589,
+                "99%": 615.801681,
+                "max": 633.907844
+            },
+            "throughput": {
+                "avg_output_tps": 55.2,
+                "avg_req_ps": 0.0068
+            },
+            "usage": {
+                "input_tokens": {
+                    "mean": 277.0,
+                    "std": 213.175198,
+                    "min": 102.0,
+                    "25%": 193.0,
+                    "50%": 243.5,
+                    "75%": 302.75,
+                    "90%": 401.5,
+                    "99%": 814.36,
+                    "max": 2805.0
+                },
+                "output_tokens": {
+                    "mean": 8137.126263,
+                    "std": 7736.779984,
+                    "min": 1077.0,
+                    "25%": 3877.75,
+                    "50%": 5224.0,
+                    "75%": 8059.25,
+                    "90%": 18490.3,
+                    "99%": 32768.0,
+                    "max": 32768.0
+                },
+                "total_tokens": {
+                    "mean": 8414.126263,
+                    "std": 7782.875431,
+                    "min": 1270.0,
+                    "25%": 4157.25,
+                    "50%": 5508.0,
+                    "75%": 8528.25,
+                    "90%": 18714.2,
+                    "99%": 33077.05,
+                    "max": 33173.0
+                },
+                "total_input_tokens": 54846,
+                "total_output_tokens": 1611151,
+                "total_tokens_count": 1665997
+            },
+            "ttft": {
+                "mean": 0.53592,
+                "std": 0.197512,
+                "min": 0.286417,
+                "25%": 0.386683,
+                "50%": 0.517061,
+                "75%": 0.613017,
+                "90%": 0.772477,
+                "99%": 1.108513,
+                "max": 1.723522
+            },
+            "tpot": {
+                "mean": 0.017826,
+                "std": 0.000586,
+                "min": 0.015096,
+                "25%": 0.017453,
+                "50%": 0.017734,
+                "75%": 0.018139,
+                "90%": 0.018674,
+                "99%": 0.019233,
+                "max": 0.019336
+            }
+        }
+    },
+    "num": 198
+}

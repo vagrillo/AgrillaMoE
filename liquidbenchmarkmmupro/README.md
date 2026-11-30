@@ -130,6 +130,15 @@ Paired analysis on full 714 (merged): 544 ties, liquid-only 40, stock-only 40 �
 
 The 32K merge eliminates the cap bias and shows liquid saves ~14% tokens on ties with identical accuracy.
 
+## GPQA-Diamond Results (Q4, 198 questions, greedy, 32k cap)
+
+| run | accuracy | correct/198 | mean latency | mean output tokens |
+|---|---|---|---|---|
+| **stock (top-8)** | **83.33%** | **165/198** | 123s | 8232 |
+| liquid 5–35 | 79.29% | 157/198 | 147s | 8137 |
+
+Stock wins by ~4 pp on GPQA-Diamond at Q4. This contrasts with MMLU-Pro where liquid matches stock after 32K merge. The difference may reflect GPQA's harder reasoning questions where the uncalibrated liquid thresholds (saturating at band topE) add compute without improving router decisions.
+
 The paper reports, for its gate[27–39] (Q6, ds4/Metal): −8.5% tokens on 577 ties,
 cheaper on 59.4%, sign-test p = 6.5×10⁻⁶ — our liquid lands within ~1 pp of the same
 effect size.

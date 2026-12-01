@@ -1,30 +1,30 @@
 # Liquid benchmark MMLU-Pro
 
-Benchmark di confronto su **MMLU-Pro** del server AgrillaMoE con **liquid expansion**
-attiva, replicando il protocollo del paper
+Comparison benchmark on **MMLU-Pro** of the AgrillaMoE server with **liquid expansion**
+active, replicating the protocol of the paper
 ["Layer-Scoped Expert-Budget Expansion Discovers Succinct Convergence in Sparse Mixture-of-Experts Reasoning"](https://zenodo.org/records/22255483)
 (HTTPS DOI 10.5281/zenodo.22255483).
 
 ## Hardware
 
-| componente | dettaglio |
+| component | detail |
 |---|---|
 | GPU | NVIDIA GeForce RTX 4080 SUPER, 32 GB VRAM |
 | RAM | 94 GB |
 
 ## Software
 
-| componente | versione |
+| component | version |
 |---|---|
-| Modello | Qwen3.6-35B-A3B, GGUF **UD-Q4_K_XL** di Unsloth (20,8 GB), interamente in VRAM |
-| Inference engine | AgrillaMoE (llama-server del fork `vagrillo/llama.cpp`, branch `moe-expansion`, rev `6a80f447c`) con estensioni `moe-ext/` |
-| Backend | CUDA (sm_89), cudart/cuBLAS statici |
-| Dataset | MMLU-Pro, split `test` (TIGER-Lab/MMLU-Pro), le 714 domande identificate dagli id nel JSON di riferimento del paper |
+| Model | Qwen3.6-35B-A3B, GGUF **UD-Q4_K_XL** from Unsloth (20.8 GB), entirely in VRAM |
+| Inference engine | AgrillaMoE (llama-server from fork `vagrillo/llama.cpp`, branch `moe-expansion`, rev `6a80f447c`) with `moe-ext/` extensions |
+| Backend | CUDA (sm_89), static cudart/cuBLAS |
+| Dataset | MMLU-Pro, `test` split (TIGER-Lab/MMLU-Pro), the 714 questions identified by the IDs in the paper's reference JSON |
 
-## Configurazione del server
+## Server Configuration
 
-Liquid expansion con le bande applicate ai layer 5–35 (i layer 0–4 e 36–39 restano a
-routing nativo top-8) — file `results/rules-5-35.json`:
+Liquid expansion with bands applied to layers 5–35 (layers 0–4 and 36–39 remain at
+native top-8 routing) — file `results/rules-5-35.json`:
 
 ```json
 {"index": "tail_rel", "bands": [
@@ -34,34 +34,34 @@ routing nativo top-8) — file `results/rules-5-35.json`:
 ]}
 ```
 
-Avvio (bind di default di AgrillaMoE su loopback; passare `--host/--port` per servirlo
-in rete):
+Launch (AgrillaMoE defaults to loopback bind; pass `--host/--port` to serve
+remotely):
 
 ```bash
 agrillamoe -m Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf --no-browser -ngl 99 \
   --moe-liquid --moe-liquid-rules rules-5-35.json
 ```
 
-Context di default: 143.360 token su 4 slot (`--parallel 4`, ~35.840 token/slot),
-`--jinja` (template chat Qwen con thinking nativo), decodifica su GPU (`-ngl 99`).
+Default context: 143,360 tokens across 4 slots (`--parallel 4`, ~35,840 tokens/slot),
+`--jinja` (Qwen chat template with native thinking), GPU decoding (`-ngl 99`).
 
-Osservazione durante le prove: `experts/token` ≈ 10.0 / 12.0 / 20.0 per banda
-(la ladder satura il topE con le soglie non calibrate), media ≈ 13.5 esperti/token
-contro il top-8 nativo.
+Observation during tests: `experts/token` ≈ 10.0 / 12.0 / 20.0 per band
+(the ladder saturates topE with uncalibrated thresholds), mean ≈ 13.5 experts/token
+vs native top-8.
 
-## Protocollo di benchmark
+## Benchmark Protocol
 
-Identico al §4.2 del paper:
+Identical to §4.2 of the paper:
 
-- **MMLU-Pro**, le 714 domande di riferimento, 14 subject
+- **MMLU-Pro**, the 714 reference questions, 14 subjects
 - **Greedy decoding** (temperature 0)
-- **Zero-shot** (nessun few-shot)
-- **Ragionamento nativo "thinking"** (template chat del modello)
-- **Cap di generazione 8000 token** per domanda (le troncate vengono flaggate nel JSONL)
-- **4 sessioni concorrenti** (4 worker HTTP contro i 4 slot del server)
-- Estrazione della risposta dalle regex sul contenuto finale (`answer is (X)`, `Answer: X`,
-  fallback all'ultima lettera standalone)
-- Checkpoint per domanda (JSONL) con resume, summary finale in JSON
+- **Zero-shot** (no few-shot)
+- **Native "thinking" reasoning** (model chat template)
+- **Generation cap 8,000 tokens** per question (truncated answers flagged in JSONL)
+- **4 concurrent sessions** (4 HTTP workers against the 4 server slots)
+- Answer extraction from final content regex (`answer is (X)`, `Answer: X`,
+  fallback to last standalone letter)
+- Per-question checkpoint (JSONL) with resume, final summary in JSON
 
 ## ⚠️ Q6 vs Q4 — the main comparability caveat
 
@@ -158,10 +158,10 @@ Protocol: greedy, native thinking, `--reasoning-budget 16000` on a 32k cap (thin
 
 | config | accuracy | tokens mean | truncated |
 |---|---|---|---|
-| stock-q4 | 8/10 = 80% | 16 488 | 0 |
-| **liquid-5-35** | **9/10 = 90%** | **16 275** | 0 |
-| liquid-high-threshold | 9/10 = 90% | 18 292 | 1 |
-| exp20-q4 (paper gate[27–39]) | 9/10 = 90% | 16 740 | 0 |
+| stock-q4 | 8/10 = 80% | 16,488 | 0 |
+| **liquid-5-35** | **9/10 = 90%** | **16,275** | 0 |
+| liquid-high-threshold | 9/10 = 90% | 18,292 | 1 |
+| exp20-q4 (paper gate[27–39]) | 9/10 = 90% | 16,740 | 0 |
 
 Paired (n=10, deltas are 1-question = 10 pp — not significant, direction only):
 
@@ -177,17 +177,17 @@ All three expansions beat stock on this sample; liquid-5-35 matches the paper's 
 
 | config | accuracy | tokens mean | truncated |
 |---|---|---|---|
-| **liquid-5-35** | **27/30 = 90.0%** | 16 682 | 0 |
-| exp20-q4 (paper gate[27–39]) | 26/30 = 86.7% | 16 857 | 0 |
-| liquid-high-thresh-5-39 | 26/30 = 86.7% | 17 151 | 0 |
-| liquid-high-threshold | 25/30 = 83.3% | 17 901 | 2 |
-| liquid-5-39 | 25/30 = 83.3% | 16 892 | 0 |
-| stock-q4 (top-8) | 24/30 = 80.0% | 16 778 | 0 |
-| **liquid-5-35-v2** (14–27 topE 14, 28–35 topE 18) | 23/30 = 76.7% | 18 788 | 4 |
-| liquid-5-35-loop2 | 5/30 = 16.7% | 22 320 | 10 |
-| liquid-high-loop2 | 4/30 = 13.3% | 23 002 | 12 |
+| **liquid-5-35** | **27/30 = 90.0%** | 16,682 | 0 |
+| exp20-q4 (paper gate[27–39]) | 26/30 = 86.7% | 16,857 | 0 |
+| liquid-high-thresh-5-39 | 26/30 = 86.7% | 17,151 | 0 |
+| liquid-high-threshold | 25/30 = 83.3% | 17,901 | 2 |
+| liquid-5-39 | 25/30 = 83.3% | 16,892 | 0 |
+| stock-q4 (top-8) | 24/30 = 80.0% | 16,778 | 0 |
+| **liquid-5-35-v2** (14–27 topE 14, 28–35 topE 18) | 23/30 = 76.7% | 18,788 | 4 |
+| liquid-5-35-loop2 | 5/30 = 16.7% | 22,320 | 10 |
+| liquid-high-loop2 | 4/30 = 13.3% | 23,002 | 12 |
 
-Paired follow-up on **liquid-5-35-v2** (budget shifted from late to mid layers): net **−4 vs liquid-5-35 (0/4 — v2 loses every discordant pair)**, net −1 vs stock, while spending **+12.6% tokens** (18 788) with 4 cap-truncations. Moving 2 experts/token from layers 28–35 into 14–27 hurts both accuracy and cost: the late-band topE 20 budget earns its keep on olympiad problems, and extra mid-layer capacity does not compensate. Original liquid-5-35 allocation remains the best of the 10 configurations tested.
+Paired follow-up on **liquid-5-35-v2** (budget shifted from late to mid layers): net **−4 vs liquid-5-35 (0/4 — v2 loses every discordant pair)**, net −1 vs stock, while spending **+12.6% tokens** (18,788) with 4 cap-truncations. Moving 2 experts/token from layers 28–35 into 14–27 hurts both accuracy and cost: the late-band topE 20 budget earns its keep on olympiad problems, and extra mid-layer capacity does not compensate. Original liquid-5-35 allocation remains the best of the 10 configurations tested.
 
 Paired analysis (sign test on discordant pairs; 30 problems):
 
@@ -248,34 +248,35 @@ the top-8 baseline on accuracy but does not yet save tokens vs it, consistently 
 its saturation at the band topE. The Q6→Q4 gap is part of every cross-quant delta
 above.
 
-## Risultati
+## Results
 
-`results/liq5-35.jsonl` — run **liquid expansion (layer 5–35)** in corso o completato:
-una riga per domanda con `pred`, `gold`, `result`, `tokens` (tutti i token generati,
-thinking incluso), `latency_s`, `truncated`. Il summary aggregato è in
-`results/liq5-35.summary.json` (presente a run concluso; il JSONL è utilizzabile anche
-parziale per stime interinali).
+`results/liq5-35.jsonl` — **liquid expansion (layer 5–35)** run in progress or completed:
+one line per question with `pred`, `gold`, `result`, `tokens` (all generated tokens,
+thinking included), `latency_s`, `truncated`. The aggregate summary is in
+`results/liq5-35.summary.json` (present when run completes; the JSONL is usable even
+partially for interim estimates).
 
-Riferimento esterno — numeri pubblicati nel paper (MMLU-Pro, r4):
+External reference — published paper numbers (MMLU-Pro, r4):
 
-| configurazione (paper, Q6_K_XL, ds4/Metal) | accuratezza | token/domanda | latency/domanda |
+| configuration (paper, Q6_K_XL, ds4/Metal) | accuracy | tokens/question | latency/question |
 |---|---|---|---|
 | native (top-8) | 84.03% | 2951 | 207 s |
-| gate[27–39], N=20 T=0.8 (statica) | 84.45% | 2628 (−8.5% sui ties) | −10.9% sui ties |
+| gate[27–39], N=20 T=0.8 (static) | 84.45% | 2628 (−8.5% on ties) | −10.9% on ties |
 
-## Riproduzione
+## Reproduction
 
 ```bash
-# 1) dataset e riferimenti
+# 1) dataset and references
 hf download TIGER-Lab/MMLU-Pro --repo-type dataset --local-dir mmlupro
 cp mmlupro/data/test-00000-of-00001.parquet results/mmlupro-test.parquet
-# final_results_712.json dal record Zenodo -> results/paper-reference-final_results_712.json
+# final_results_712.json from Zenodo record -> results/paper-reference-final_results_712.json
 
-# 2) avvio del server (config liquid qui sopra) e del benchmark
+# 2) launch server (liquid config above) and benchmark
 python3 bench-mmlupro.py --tag liq5-35 --port <port> --workers 4 --max-tokens 8000 \
     --results-json results/paper-reference-final_results_712.json \
     --parquet results/mmlupro-test.parquet --outdir results
 ```
 
-Il runner (`bench-mmlupro.py`) supporta `--limit N` per smoke test e riprende da dove
-ha lasciato in caso di interruzione (le domande già presenti nel JSONL vengono saltate).
+The runner (`bench-mmlupro.py`) supports `--limit N` for smoke tests and resumes from
+where it left off in case of interruption (questions already present in the JSONL are
+skipped).

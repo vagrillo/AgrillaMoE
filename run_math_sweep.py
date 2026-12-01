@@ -15,6 +15,7 @@ import argparse, json, subprocess, time, os, glob, urllib.request
 ALL_CONFIGS = [
     {"name": "stock-q4", "flags": "--no-moe-expansion", "desc": "Stock Q4 baseline"},
     {"name": "liquid-5-35", "flags": "--moe-liquid --moe-liquid-rules /root/rules-5-35.json", "desc": "Liquid 5-35 baseline"},
+    {"name": "liquid-5-35-v2", "flags": "--moe-liquid --moe-liquid-rules /root/rules-5-35-v2.json", "desc": "Liquid 5-35 v2: 14-27 topE 14, 28-35 topE 18"},
     {"name": "liquid-high-threshold", "flags": "--moe-liquid --moe-liquid-rules /root/rules-high-threshold.json", "desc": "Liquid soglie alte 0.9/0.8/0.6"},
     {"name": "liquid-5-39", "flags": "--moe-liquid --moe-liquid-rules /root/rules-5-39.json", "desc": "Liquid esteso 5-39"},
     {"name": "liquid-high-thresh-5-39", "flags": "--moe-liquid --moe-liquid-rules /root/rules-high-threshold-5-39.json", "desc": "Soglie alte + esteso 5-39"},

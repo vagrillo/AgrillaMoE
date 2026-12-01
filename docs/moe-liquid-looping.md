@@ -1,74 +1,74 @@
-# Liquid expansion e layer looping
+# Liquid expansion and layer looping
 
-Due modifiche di routing runtime che si aggiungono all'espansione statica
-(`--moe-experts`), entrambe guidate dalla **perplexity del router MoE**:
+Two runtime routing changes layered on top of the static expansion
+(`--moe-experts`), both driven by the **MoE router perplexity**:
 
-- **liquid expansion** — porting su llama.cpp della funzione di
-  [AgrimlxO](https://github.com/vagrillo/AgrimlxO) (`docs/moe-liquid-expansion.md`):
-  il budget di esperti non è fisso, cresce un esperto alla volta per ogni token
-  finché il router resta "incerto";
-- **layer looping** — nuova (in AgrimlxO il looping era dichiarato fuori scope):
-  invece di espandere gli esperti, il blocco esperti del layer viene rifatto, e il
-  numero di turni si decide con lo stesso indice di perplexity.
+- **liquid expansion** — a llama.cpp port of the
+  [AgrimlxO](https://github.com/vagrillo/AgrimlxO) feature
+  (`docs/moe-liquid-expansion.md`): the expert budget is not fixed, it grows one
+  expert at a time per token while the router stays "uncertain";
+- **layer looping** — new (in AgrimlxO looping was declared out of scope):
+  instead of expanding the experts, the layer's expert block is re-run, and the
+  number of turns is decided by the same perplexity index.
 
-Nessuna delle due tocca i pesi del modello: con la funzione disattivata, o su un
-token che non la attiva, il grafo è esattamente quello stock.
+Neither touches the model weights: with the feature off, or on a token that does
+not activate it, the graph is exactly the stock one.
 
-Riferimento: Qwen3.6-35B-A3B — 40 layer, 256 esperti routed, top-8 nativo,
-`norm_topk_prob=true`. Gli indici di layer sono 0-based.
+Reference: Qwen3.6-35B-A3B — 40 layers, 256 routed experts, native top-8,
+`norm_topk_prob=true`. Layer indices are 0-based.
 
-## L'indice di perplexity
+## The perplexity index
 
-Per ogni layer e token il router produce una softmax sugli esperti. L'indice la
-condensa in un valore in `[0, 1]`: `0` = "i primi K esperti sono nettamente i
-migliori", più alto = più indecisione. È una funzione del budget `n` candidato,
-così può essere ricalcolato dopo ogni esperto aggiunto (o dopo ogni ripetizione).
+For each layer and token the router produces a softmax over the experts. The
+index condenses it into a value in `[0, 1]`: `0` = "the first K experts are
+clearly the best", higher = more indecision. It is a function of the candidate
+budget `n`, so it can be recomputed after every added expert (or after every
+repetition).
 
-| nome | formula al budget `n` | note |
+| name | formula at budget `n` | notes |
 |---|---|---|
-| `tail_rel` (default) | `clip(tail(n) / p(rank n), 0, 1)` | `tail(n)` = massa oltre il taglio, `p(rank n)` = probabilità dell'ultimo esperto tenuto: indecisione adimensionale |
-| `tail` | `tail(n)` | massa scappata |
-| `entropy` | `H(router completo) / ln(E)` | indipendente dal taglio |
-| `kept_entropy` | `H(top-n rinormalizzato) / ln(n)` | piattezza del nucleo tenuto |
-| `eff` | `clip((exp(H) − n) / (E − n), 0, 1)` | numero effettivo di esperti normalizzato |
+| `tail_rel` (default) | `clip(tail(n) / p(rank n), 0, 1)` | `tail(n)` = mass beyond the cut, `p(rank n)` = probability of the last kept expert: dimensionless indecision |
+| `tail` | `tail(n)` | escaped mass |
+| `entropy` | `H(full router) / ln(E)` | independent of the cut |
+| `kept_entropy` | `H(renormalized top-n) / ln(n)` | flatness of the kept core |
+| `eff` | `clip((exp(H) − n) / (E − n), 0, 1)` | normalized effective number of experts |
 
-## La ladder
+## The ladder
 
 ```
-pass(n) = idx(n) > T                 # la verifica che decide se proseguire
-kept    = K + run iniziale di pass   # al primo fallimento ci si ferma
+pass(n) = idx(n) > T                 # the check that decides whether to continue
+kept    = K + leading run of pass    # stop at the first failure
 ```
 
-con `T = T0` alla prima verifica (budget = K nativo) e `T'` alle successive. È
-vettorizzata sul grafo, senza sincronizzazioni per token.
+with `T = T0` at the first check (budget = native K) and `T'` at the following
+ones. It is vectorized in the graph, with no per-token synchronization.
 
 ## Liquid expansion (`--moe-liquid`)
 
-Partendo dal top-K nativo, per token e per layer si aggiunge il rank successivo
-finché la verifica della ladder è vera, fino al `topE` della banda ("aggiungi un
-esperto, ricalcola la perplexity, se è ancora alta aggiungine un altro, e così via
-fino al topE").
+Starting from the native top-K, per token and per layer the next rank is added
+while the ladder check holds, up to the band's `topE` ("add an expert, recompute
+the perplexity, if it is still high add another one, and so on up to topE").
 
-Il grafo porta comunque `topE` slot per token (maschera a N fisso: i rank
-scartati hanno peso zero), quindi il compute scala con il `topE` della banda, non
-con il numero medio di esperti tenuti — come in AgrimlxO. I rank extra (`≥ K`)
-hanno lo stesso decay lineare `0.99..D` dell'espansione statica, calcolato sul
-`topE` della banda così che il fattore di un rank non salti quando il taglio si
-sposta; la rinormalizzazione segue `--moe-expert-renorm`.
+The graph still carries `topE` slots per token (fixed-N mask: dropped ranks get
+zero weight), so compute scales with the band's `topE`, not with the average
+number of kept experts — as in AgrimlxO. The extra ranks (`≥ K`) get the same
+linear decay `0.99..D` as the static expansion, computed over the band's `topE`
+so a rank's factor does not jump when the cut moves; renormalization follows
+`--moe-expert-renorm`.
 
-### Regole
+### Rules
 
-Le regole statiche delle note di partenza (`liquidmoeexpansion.txt`), per
+The default rules from the starting notes (`liquidmoeexpansion.txt`), for
 Qwen3.6-35B-A3B:
 
-| layer | prima verifica T0 | verifiche successive T' | topE max |
+| layer | first check T0 | following checks T' | topE max |
 |---|---|---|---|
 | 2–13 | 0.80 | 0.70 | 10 |
 | 14–27 | 0.60 | 0.60 | 12 |
 | 28–39 | 0.50 | 0.50 | 20 |
 
-I layer 0–1 non sono coperti da alcuna banda → routing stock. Regole personalizzate
-in un file JSON (stesso schema di AgrimlxO):
+Layers 0–1 are not covered by any band → stock routing. Custom rules live in a
+JSON file (same schema as AgrimlxO):
 
 ```json
 {
@@ -81,141 +81,143 @@ in un file JSON (stesso schema di AgrimlxO):
 }
 ```
 
-`"layers": [start, end]` è accettato al posto di `start`/`end`; le bande non
-devono sovrapporsi; `top_e` ∈ [K, `expert_count`]; soglie in [0, 1]. Una banda con
-`top_e == K` è inerte. Le regole sono validate da `agrillamoe` contro la geometria
-del modello **prima** di avviare il server.
+`"layers": [start, end]` is accepted in place of `start`/`end`; bands must not
+overlap; `top_e` ∈ [K, `expert_count`]; thresholds in [0, 1]. A band with
+`top_e == K` is inert. Rules are validated by `agrillamoe` against the model
+geometry **before** the server starts.
 
-`--moe-liquid` è mutuamente esclusivo con `--moe-experts`, `--moe-experts-add`,
-`--moe-expert-threshold` e `--moe-reduce` (errore immediato). I flag
-`--moe-expert-decay-end`, `--moe-no-expert-decay` e `--moe-expert-renorm` si
-applicano anche al liquid; `--moe-expert-layer-start/end` vengono ignorati (i
-layer li decidono le bande).
+`--moe-liquid` is mutually exclusive with `--moe-experts`, `--moe-experts-add`,
+`--moe-expert-threshold` and `--moe-reduce` (immediate error). The flags
+`--moe-expert-decay-end`, `--moe-no-expert-decay` and `--moe-expert-renorm` also
+apply to the liquid; `--moe-expert-layer-start/end` are ignored (the bands
+decide the layers).
 
-### Statistiche
+### Statistics
 
-La riga `moe: experts/token avg over N tokens: L2:9.1 L3:8.7 …` del fork funziona
-anche con il liquid (intervallo: `LLAMA_MOE_EXPERT_STATS_EVERY`, default 128
-token; `0` la disattiva); così come il log per-token degli esperti
+The `moe: experts/token avg over N tokens: L2:9.1 L3:8.7 …` line of the fork
+works with the liquid too (interval: `LLAMA_MOE_EXPERT_STATS_EVERY`, default
+128 tokens; `0` disables it); so does the per-token expert log
 (`LLAMA_MOE_EXPERT_LOG`).
 
 ## Layer looping (`--moe-loop`)
 
-Nei layer scelti, invece di espandere gli esperti, il **blocco esperti routed** del
-layer viene rieseguito fino a N volte:
+In the chosen layers, instead of expanding the experts, the layer's **routed
+expert block** is re-executed up to N times:
 
 ```
-y0     = blocco(x)                        pass stock, intatta (output identico)
-flag0  = perplexity(router di y0) > T0    per token
-x_i    = norm(raw + y0 + … + contrib_i)   stato residuale lasciato dalle pass
-y_i    = blocco(x_i)
+y0     = block(x)                        stock pass, untouched (identical output)
+flag0  = perplexity(router of y0) > T0   per token
+x_i    = norm(raw + y0 + … + contrib_i)  residual state left by the passes
+y_i    = block(x_i)
 contrib_i = alpha_i · y_i · flag_{i−1}
-flag_i = flag_{i−1} · (perplexity(router di y_i) > T')    run iniziale dei turni
-output = y0 + Σ_i contrib_i               il chiamante lo somma al residuo
+flag_i = flag_{i−1} · (perplexity(router of y_i) > T')   leading run of turns
+output = y0 + Σ_i contrib_i              the caller adds it to the residual
 ```
 
-- la prima pass è quella stock e non viene toccata: con N = 0, o per i token il cui
-  router è già deciso, l'output è **identico allo stock**;
-- ogni ripetizione riceve in ingresso lo **stato residuale reale** lasciato dalle
-  pass precedenti, rinormalizzato con la stessa norm del layer (a peso pieno è
-  esattamente `F(F(x))` in catena);
-- il numero di turni si decide **token per token** dalla perplexity del router
-  dell'ultima pass, con la stessa ladder del liquid: si continua solo se resta
-  sopra soglia, al primo fallimento ci si ferma, comunque entro N;
-- il grafo è statico: ogni ripetizione viene sempre calcolata, il flag per token
-  inibisce solo il contributo — il compute scala con N, non con i turni medi.
+- the first pass is the stock one and is untouched: with N = 0, or for tokens
+  whose router is already decided, the output is **identical to stock**;
+- every repetition receives the **actual residual state** left by the previous
+  passes, renormalized with the same layer norm (at full weight it is exactly
+  `F(F(x))` in chain);
+- the number of turns is decided **token by token** from the router perplexity
+  of the last pass, with the same ladder as the liquid: continue only while it
+  stays above threshold, stop at the first failure, within N in any case;
+- the graph is static: every repetition is always computed, the per-token flag
+  only inhibits its contribution — compute scales with N, not with average
+  turns.
 
-Regole pratiche: i layer del gruppo mantengono il **routing nativo** (lì
-l'espansione statica o liquid non si applica); fuori dal gruppo valgono le altre
-opzioni, quindi `--moe-loop` si può combinare con `--moe-experts`/`--moe-liquid`
-su layer diversi. `--moe-loop` è mutuamente esclusivo con `--moe-reduce`.
+Practical rules: the layers in the group keep the **native routing** (static
+or liquid expansion does not apply there); outside the group the other options
+hold, so `--moe-loop` can be combined with `--moe-experts`/`--moe-liquid` on
+different layers. `--moe-loop` is mutually exclusive with `--moe-reduce`.
 
-### Peso delle ripetizioni
+### Repetition weight
 
-Di default ogni ripetizione vale **peso pieno**. Con `--moe-expert-decay-end D`
-(esplicito) la ripetizione i-esima pesa la rampa lineare `0.99..D` dell'espansione
-(prima ripetizione 0.99, ultima D); `--moe-no-expert-decay` riporta a peso pieno.
+By default every repetition has **full weight**. With `--moe-expert-decay-end D`
+(explicit) the i-th repetition carries the linear ramp `0.99..D` of the
+expansion (first repetition 0.99, last D); `--moe-no-expert-decay` restores
+full weight.
 
-### Limiti
+### Limits
 
-- Si rifà solo il blocco **esperti routed** del layer: non l'attenzione (non
-  tocca la KV cache) né gli esperti condivisi. L'input del blocco deve essere
-  `norm(stato residuale)`; per le architetture in cui non è così (router
-  precalcolato, routing a gruppi, grafi di draft/MTP, pesi applicati prima della
-  FFN) il layer non viene loopato e viene stampato un avviso.
-- Il routing nei layer in loop è quello nativo: le statistiche `experts/token`
-  non coprono quei layer; la riga dedicata è `moe: loop turns/token avg over N
-  tokens: L28:1.62 … | mean 1.41`.
+- Only the **routed expert block** of the layer is re-run: not the attention
+  (does not touch the KV cache) nor the shared experts. The block input must be
+  `norm(residual state)`; for architectures where this does not hold
+  (precomputed router, group routing, draft/MTP graphs, weights applied before
+  the FFN) the layer is not looped and a warning is printed.
+- Routing in looped layers is the native one: the `experts/token` statistics do
+  not cover those layers; the dedicated line is `moe: loop turns/token avg over
+  N tokens: L28:1.62 … | mean 1.41`.
 
-## Flag
+## Flags
 
-| flag | effetto |
+| flag | effect |
 |---|---|
-| `--moe-liquid` | liquid expansion con le bande di default (Qwen3.6-35B-A3B) |
-| `--moe-liquid-rules FILE` | bande e indice da un file JSON (implica `--moe-liquid`) |
-| `--moe-liquid-index NAME` | indice di perplexity: `tail_rel` (default), `tail`, `entropy`, `kept_entropy`, `eff` |
-| `--moe-loop N` | layer looping: fino a N ripetizioni del blocco esperti (1..32) |
-| `--moe-loop-layers S-E[,S-E…]` | layer da loopare (0-based, inclusi; default tutti) |
-| `--moe-loop-index NAME` | indice di perplexity che decide i turni (default `tail_rel`) |
-| `--moe-loop-threshold T0` | ripeti se perplexity > T0 al primo turno (default 0.5; `0` = sempre N turni) |
-| `--moe-loop-threshold-next T'` | soglia dei turni successivi (default = T0) |
+| `--moe-liquid` | liquid expansion with default bands (Qwen3.6-35B-A3B) |
+| `--moe-liquid-rules FILE` | bands and index from a JSON file (implies `--moe-liquid`) |
+| `--moe-liquid-index NAME` | perplexity index: `tail_rel` (default), `tail`, `entropy`, `kept_entropy`, `eff` |
+| `--moe-loop N` | layer looping: up to N repetitions of the expert block (1..32) |
+| `--moe-loop-layers S-E[,S-E…]` | layers to loop (0-based, inclusive; default all) |
+| `--moe-loop-index NAME` | perplexity index deciding the turns (default `tail_rel`) |
+| `--moe-loop-threshold T0` | repeat if perplexity > T0 on the first turn (default 0.5; `0` = always N turns) |
+| `--moe-loop-threshold-next T'` | threshold of the following turns (default = T0) |
 
 ```bash
-./agrillamoe --moe-liquid                                     # bande di default
+./agrillamoe --moe-liquid                                     # default bands
 ./agrillamoe --moe-liquid --moe-liquid-rules rules.json --moe-liquid-index tail
-./agrillamoe --moe-loop 2 --moe-loop-layers 28-39              # max 2 ripetizioni, perplexity > 0.5
+./agrillamoe --moe-loop 2 --moe-loop-layers 28-39              # max 2 repetitions, perplexity > 0.5
 ./agrillamoe --moe-loop 1 --moe-loop-layers 28-39 --moe-loop-threshold 0.6 \
              --moe-experts 20 --moe-expert-threshold 0.8 --moe-expert-layer-start 25 --moe-expert-layer-end 27
 ```
 
-## Come è implementato
+## How it is implemented
 
-Il fork llama.cpp (`moe-expansion`) **non viene modificato**. Al configure CMake
-lo copia nella build directory e vi applica 11 edit ancorati
-(`cmake/AgrillaForkOverlay.cmake`); se il fork cambia e un'ancora non si trova
-più esattamente una volta, il configure fallisce dicendo quale edit. La logica
-vive nel modulo `moe-ext/` del repository AgrillaMoE:
+The llama.cpp fork (`moe-expansion`) is **not modified**. At CMake configure
+time it is copied into the build directory and 11 anchored edits are applied to
+it (`cmake/AgrillaForkOverlay.cmake`); if the fork changes and an anchor is no
+longer found exactly once, configure fails stating which edit. The logic lives
+in the `moe-ext/` module of the AgrillaMoE repository:
 
-| file | contenuto |
+| file | content |
 |---|---|
-| `moe-ext/agrilla-moe-ext.h/.cpp` | indici, ladder, post-pass dei pesi liquid, configurazione da env-var, ingresso/uscita del looping, statistiche |
-| `moe-ext/agrilla-moe-loop.h` | wrapper del looping (pass stock, ripetizioni, gate per token) |
-| `cmake/AgrillaForkOverlay.cmake` | copia del fork + edit in `src/llama-graph.cpp` (`build_moe_ffn`) e `src/llama-context.cpp` (setup, statistiche, riserva nodi) |
-| `src/main.cpp` | flag CLI, validazione contro la geometria del modello, traduzione in env-var |
+| `moe-ext/agrilla-moe-ext.h/.cpp` | indexes, ladder, liquid weight post-pass, env-var configuration, looping entry/exit, statistics |
+| `moe-ext/agrilla-moe-loop.h` | looping wrapper (stock pass, repetitions, per-token gate) |
+| `cmake/AgrillaForkOverlay.cmake` | fork copy + edits in `src/llama-graph.cpp` (`build_moe_ffn`) and `src/llama-context.cpp` (setup, statistics, node reservation) |
+| `src/main.cpp` | CLI flags, validation against the model geometry, translation into env vars |
 
-`agrillamoe` traduce i flag in variabili d'ambiente lette dal modulo dentro il
-grafo (stesso schema di `LLAMA_MOE_REDUCE` del fork): `LLAMA_MOE_LIQUID`,
-`LLAMA_MOE_LIQUID_INDEX`, `LLAMA_MOE_LIQUID_BANDS=S-E:T0:Tn:topE,…`,
-`LLAMA_MOE_LIQUID_DECAY_END`, `LLAMA_MOE_LIQUID_NO_DECAY`,
-`LLAMA_MOE_LIQUID_RENORM`, `LLAMA_MOE_LOOP`, `LLAMA_MOE_LOOP_LAYERS`,
-`LLAMA_MOE_LOOP_INDEX`, `LLAMA_MOE_LOOP_T0`, `LLAMA_MOE_LOOP_TNEXT`,
-`LLAMA_MOE_LOOP_DECAY_END`.
+`agrillamoe` translates the flags into environment variables read by the module
+inside the graph (same scheme as the fork's `LLAMA_MOE_REDUCE`):
+`LLAMA_MOE_LIQUID`, `LLAMA_MOE_LIQUID_INDEX`,
+`LLAMA_MOE_LIQUID_BANDS=S-E:T0:Tn:topE,…`, `LLAMA_MOE_LIQUID_DECAY_END`,
+`LLAMA_MOE_LIQUID_NO_DECAY`, `LLAMA_MOE_LIQUID_RENORM`, `LLAMA_MOE_LOOP`,
+`LLAMA_MOE_LOOP_LAYERS`, `LLAMA_MOE_LOOP_INDEX`, `LLAMA_MOE_LOOP_T0`,
+`LLAMA_MOE_LOOP_TNEXT`, `LLAMA_MOE_LOOP_DECAY_END`.
 
-## Test
+## Tests
 
 ```bash
-# unit test (solo ggml CPU, nessun modello): golden di AgrimlxO, i 5 indici contro
-# un riferimento scalare, wrapper del looping con router pilotati, parsing config
+# unit tests (CPU-only ggml, no model): AgrimlxO goldens, the 5 indexes against
+# a scalar reference, looping wrapper with driven routers, config parsing
 cmake --build build --target agrillamoe-moe-ext-test && ctest --test-dir build -R moe-ext
 
-# end-to-end: MoE Qwen3 minuscolo generato ad hoc (6 layer, top-4 su 16, router
-# alternato deciso/piatto), NGL=99 per provarlo sulla GPU
+# end-to-end: tiny ad-hoc generated Qwen3 MoE (6 layers, top-4 of 16, alternating
+# decided/flat router), NGL=99 to run it on the GPU
 AGRILLA_BIN=dist/linux/agrillamoe NGL=0  tests/e2e-moe-tiny.sh
 AGRILLA_BIN=dist/linux/agrillamoe NGL=99 tests/e2e-moe-tiny.sh
 ```
 
-Il test end-to-end verifica che i cammini non attivi siano identici allo stock
-(liquid con `top_e == K`, looping con soglia 1.0: stesso testo generato a
-temperatura 0), che i cammini attivi entrino in gioco (banner, statistiche
-`experts/token` e `loop turns/token`, testo diverso) e che le combinazioni non
-valide vengano rifiutate prima di avviare il server.
+The end-to-end test verifies that inactive paths are identical to stock (liquid
+with `top_e == K`, looping with threshold 1.0: same generated text at
+temperature 0), that active paths engage (banner, `experts/token` and
+`loop turns/token` statistics, different text) and that invalid combinations
+are rejected before the server starts.
 
-## Note
+## Notes
 
-- La qualità va misurata sul modello reale: queste funzioni cambiano il routing e
-  (per il looping) la profondità effettiva di un modello non addestrato per
-  questo. Le soglie di default sono il punto di partenza delle note, non valori
-  calibrati: il protocollo di calibrazione di AgrimlxO (capture → analyze →
-  compare) non è stato portato.
-- L'indice e le soglie dipendono dal modello: ricalibrarli prima di fidarsi dei
-  numeri su un modello diverso da Qwen3.6-35B-A3B.
+- Quality must be measured on the real model: these features change the routing
+  and (for looping) the effective depth of a model not trained for this. The
+  default thresholds are the starting notes' starting point, not calibrated
+  values: AgrimlxO's calibration protocol (capture → analyze → compare) was
+  not ported.
+- The index and thresholds are model-dependent: recalibrate before trusting the
+  numbers on a model other than Qwen3.6-35B-A3B.

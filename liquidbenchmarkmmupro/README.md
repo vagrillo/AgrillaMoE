@@ -183,8 +183,11 @@ All three expansions beat stock on this sample; liquid-5-35 matches the paper's 
 | liquid-high-threshold | 25/30 = 83.3% | 17 901 | 2 |
 | liquid-5-39 | 25/30 = 83.3% | 16 892 | 0 |
 | stock-q4 (top-8) | 24/30 = 80.0% | 16 778 | 0 |
+| **liquid-5-35-v2** (14–27 topE 14, 28–35 topE 18) | 23/30 = 76.7% | 18 788 | 4 |
 | liquid-5-35-loop2 | 5/30 = 16.7% | 22 320 | 10 |
 | liquid-high-loop2 | 4/30 = 13.3% | 23 002 | 12 |
+
+Paired follow-up on **liquid-5-35-v2** (budget shifted from late to mid layers): net **−4 vs liquid-5-35 (0/4 — v2 loses every discordant pair)**, net −1 vs stock, while spending **+12.6% tokens** (18 788) with 4 cap-truncations. Moving 2 experts/token from layers 28–35 into 14–27 hurts both accuracy and cost: the late-band topE 20 budget earns its keep on olympiad problems, and extra mid-layer capacity does not compensate. Original liquid-5-35 allocation remains the best of the 10 configurations tested.
 
 Paired analysis (sign test on discordant pairs; 30 problems):
 

@@ -1,0 +1,11 @@
+{
+ "tag": "hmmtv2-liquid-5-35-v2",
+ "n": 30,
+ "correct": 23,
+ "accuracy": 0.7667,
+ "tokens_mean": 18788,
+ "tokens_median": 16890,
+ "latency_mean_s": 328.88,
+ "truncated": 4,
+ "errors": 0
+}

@@ -1,0 +1,11 @@
+{
+ "tag": "hmmt-liquid-high-thresh-5-39",
+ "n": 30,
+ "correct": 26,
+ "accuracy": 0.8667,
+ "tokens_mean": 17151,
+ "tokens_median": 16869,
+ "latency_mean_s": 307.71,
+ "truncated": 0,
+ "errors": 0
+}

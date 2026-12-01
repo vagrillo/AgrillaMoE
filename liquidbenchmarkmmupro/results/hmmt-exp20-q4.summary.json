@@ -1,11 +1,11 @@
 {
  "tag": "hmmt-exp20-q4",
- "n": 10,
- "correct": 9,
- "accuracy": 0.9,
- "tokens_mean": 16740,
- "tokens_median": 16924,
- "latency_mean_s": 289.91,
+ "n": 30,
+ "correct": 26,
+ "accuracy": 0.8667,
+ "tokens_mean": 16857,
+ "tokens_median": 16883,
+ "latency_mean_s": 280.16,
  "truncated": 0,
  "errors": 0
 }

@@ -164,6 +164,34 @@ Paired (n=10, deltas are 1-question = 10 pp — not significant, direction only)
 
 All three expansions beat stock on this sample; liquid-5-35 matches the paper's static exp20 at lower tie-token cost. Full 30 × 8-config sweep running overnight to get significance.
 
+### Full sweep — 30 problems × 8 configs (budget 16k)
+
+| config | accuracy | tokens mean | truncated |
+|---|---|---|---|
+| **liquid-5-35** | **27/30 = 90.0%** | 16 682 | 0 |
+| exp20-q4 (paper gate[27–39]) | 26/30 = 86.7% | 16 857 | 0 |
+| liquid-high-thresh-5-39 | 26/30 = 86.7% | 17 151 | 0 |
+| liquid-high-threshold | 25/30 = 83.3% | 17 901 | 2 |
+| liquid-5-39 | 25/30 = 83.3% | 16 892 | 0 |
+| stock-q4 (top-8) | 24/30 = 80.0% | 16 778 | 0 |
+| liquid-5-35-loop2 | 5/30 = 16.7% | 22 320 | 10 |
+| liquid-high-loop2 | 4/30 = 13.3% | 23 002 | 12 |
+
+Paired analysis (sign test on discordant pairs; 30 problems):
+
+| comparison | net (A/B) | p | ties-only tokens | cheaper on ties |
+|---|---|---|---|---|
+| **liquid-5-35 vs stock** | **+3 (3/0)** | 0.25 | −0.3% | 16/24 |
+| exp20 vs stock | +2 (3/1) | 0.63 | +0.8% | 15/23 |
+| liquid-high-5-39 vs stock | +2 (2/0) | 0.50 | −0.1% | 16/24 |
+| liquid-5-35 vs exp20 | +1 (3/2) | 1.00 | −1.1% | 11/24 |
+
+Key findings:
+
+1. **Every static expansion beats stock**, and liquid-5-35 wins **all 3 discordant pairs** against stock (3/0) while spending parity tokens (−0.3% on ties). Not significant at n=30 (p=0.25) but with an unambiguous direction; the same ranking held on the quick 10-problem sample.
+2. **liquid-5-35 is the best config overall** — also ahead of the paper's static exp20 gate[27–39] (+1 net, −1.1% tie-tokens).
+3. **⚠️ Layer looping collapses on hard reasoning**: both loop2 configs crater to 13–17% (vs 80% stock), with 10–12/30 cap-truncations and +33% tokens. On MMLU-Pro/GPQA-style QA looping was neutral-to-positive; on multi-step olympiad problems the uncalibrated perplexity threshold keeps re-running the expert block, the thinking degrades into repetition, and the force-closed answers are mostly wrong. Layer looping needs calibrated thresholds (or a turn cap) before any hard-reasoning use.
+
 The paper reports, for its gate[27–39] (Q6, ds4/Metal): −8.5% tokens on 577 ties,
 cheaper on 59.4%, sign-test p = 6.5×10⁻⁶ — our liquid lands within ~1 pp of the same
 effect size.

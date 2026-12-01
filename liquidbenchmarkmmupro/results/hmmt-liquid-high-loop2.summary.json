@@ -1,0 +1,11 @@
+{
+ "tag": "hmmt-liquid-high-loop2",
+ "n": 30,
+ "correct": 4,
+ "accuracy": 0.1333,
+ "tokens_mean": 23002,
+ "tokens_median": 17367,
+ "latency_mean_s": 419.34,
+ "truncated": 12,
+ "errors": 0
+}

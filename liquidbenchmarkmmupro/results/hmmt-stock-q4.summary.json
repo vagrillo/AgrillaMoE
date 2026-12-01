@@ -1,11 +1,11 @@
 {
  "tag": "hmmt-stock-q4",
- "n": 10,
- "correct": 8,
+ "n": 30,
+ "correct": 24,
  "accuracy": 0.8,
- "tokens_mean": 16488,
- "tokens_median": 16841,
- "latency_mean_s": 222.27,
+ "tokens_mean": 16778,
+ "tokens_median": 16909,
+ "latency_mean_s": 236.32,
  "truncated": 0,
- "errors": 0
+ "errors": 1
 }

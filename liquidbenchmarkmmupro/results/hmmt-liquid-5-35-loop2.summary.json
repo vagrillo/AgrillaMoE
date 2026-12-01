@@ -1,0 +1,11 @@
+{
+ "tag": "hmmt-liquid-5-35-loop2",
+ "n": 30,
+ "correct": 5,
+ "accuracy": 0.1667,
+ "tokens_mean": 22320,
+ "tokens_median": 17381,
+ "latency_mean_s": 424.72,
+ "truncated": 10,
+ "errors": 1
+}

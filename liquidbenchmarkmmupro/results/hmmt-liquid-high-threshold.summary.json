@@ -1,11 +1,11 @@
 {
  "tag": "hmmt-liquid-high-threshold",
- "n": 10,
- "correct": 9,
- "accuracy": 0.9,
- "tokens_mean": 18292,
- "tokens_median": 16893,
- "latency_mean_s": 350.87,
- "truncated": 1,
+ "n": 30,
+ "correct": 25,
+ "accuracy": 0.8333,
+ "tokens_mean": 17901,
+ "tokens_median": 16968,
+ "latency_mean_s": 320.71,
+ "truncated": 2,
  "errors": 0
 }

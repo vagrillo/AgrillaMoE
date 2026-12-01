@@ -139,6 +139,15 @@ The 32K merge eliminates the cap bias and shows liquid saves ~14% tokens on ties
 
 Stock wins by ~4 pp on GPQA-Diamond at Q4. This contrasts with MMLU-Pro where liquid matches stock after 32K merge. The difference may reflect GPQA's harder reasoning questions where the uncalibrated liquid thresholds (saturating at band topE) add compute without improving router decisions.
 
+**Correction — reasoning-budget re-run (2026-12-01).** The original runs used an unlimited thinking budget, so the longest questions filled the 32k cap without emitting `</think>` (letters extracted from truncated text). With `--reasoning-budget 30000` on the same cap (protocol uniform with the math benchmarks), both configs improve — liquid more than stock — and the gap collapses to noise:
+
+| config | no budget | **budget 30k** | Δ |
+|---|---|---|---|
+| stock-q4 | 83.3% (165/198) | **86.9% (172/198)** | +7 |
+| liquid-5-35 | 79.3% (157/198) | **84.8% (168/198)** | **+11** |
+
+Paired (same harness, same option shuffle, n=198): stock-only 12, liquid-only 8, ties 160 → **net −4, sign-test p = 0.50 — statistically indistinguishable**. The GPQA "loss" in the original classification was largely a truncation artifact, not a routing effect.
+
 ## HMMT Feb 2025 — accuracy-discriminating benchmark (budget protocol)
 
 AIME 2026 turned out saturated for this model: with a 30k reasoning budget, stock Q4 scores **29/30 = 96.7%** (0 truncated) vs 63.3% without budget (11 hit the 32k cap with no answer — the model knew the answer, it could not finish thinking in time). At ceiling, 30 items carry zero statistical power, so the math benchmark moved to **HMMT Feb 2025** (MathArena, 30 problems, integer answers, much harder).

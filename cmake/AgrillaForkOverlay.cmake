@@ -519,8 +519,8 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM, "weight", il), { hparams.indexer_head_size }, f);
         create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,      "weight", il), { n_embd, n_expert }, f);
         create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS,     "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
-        create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS,     "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
-        create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,       "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS,     "weight", il), { n_embd, n_ff_exp_il, n_expert }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,       "weight", il), { n_embd, n_ff_exp_il, n_expert }, f);
         create_tensor(tn(LLM_TENSOR_FFN_GATE_INP_SHEXP, "weight", il), { n_embd }, f);
         create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP,     "weight", il), { n_embd, n_ff_shexp_il }, f);
         create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,       "weight", il), { n_embd, n_ff_shexp_il }, f);

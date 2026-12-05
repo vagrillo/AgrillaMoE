@@ -339,9 +339,10 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-vocab.cpp" "${vocab}")
 
-    # ---- 5) src/llama-arch.h — qwen4exp unified HC tensors (standard HF GGUFs)
-    # The ggml-org converter writes the hyper-connection down|inject weights as ONE
-    # merged matrix per module; the fork only knows the separate legacy ones.
+    # ---- 5) src/llama-arch.h — qwen4exp merged tensors (standard HF GGUFs)
+    # The ggml-org converter writes the hyper-connection down|inject weights and the
+    # linear-attention qkv|z / beta|alpha weights as ONE merged matrix per module;
+    # the fork only knows the separate legacy ones.
     file(READ "${fork_dir}/src/llama-arch.h" archh)
 
     set(ah_anchor [==[    LLM_TENSOR_HC_ATTN_INJECT, // qwen4exp]==])
@@ -354,9 +355,19 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     LLM_TENSOR_HC_FFN_DOWN_INJECT, // qwen4exp (standard HF GGUFs: merged down|inject)]==])
     agrilla_edit(archh "archh/hc-ffn-down-inject" "${ah_anchor}" "${ah_repl}")
 
+    set(ah_anchor [==[    LLM_TENSOR_ATTN_GATE,]==])
+    set(ah_repl   [==[    LLM_TENSOR_ATTN_GATE,
+    LLM_TENSOR_ATTN_QKV_GATE, // qwen4exp (standard HF GGUFs: merged qkv|z)]==])
+    agrilla_edit(archh "archh/attn-qkv-gate" "${ah_anchor}" "${ah_repl}")
+
+    set(ah_anchor [==[    LLM_TENSOR_SSM_ALPHA,           // qwen3.5]==])
+    set(ah_repl   [==[    LLM_TENSOR_SSM_ALPHA,           // qwen3.5
+    LLM_TENSOR_SSM_BETA_ALPHA_CAT, // qwen4exp (standard HF GGUFs: merged beta|alpha)]==])
+    agrilla_edit(archh "archh/ssm-beta-alpha-cat" "${ah_anchor}" "${ah_repl}")
+
     agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh}")
 
-    # ---- 6) src/llama-arch.cpp — names + tensor traits for the merged HC weights
+    # ---- 6) src/llama-arch.cpp — names + tensor traits for the merged weights
     file(READ "${fork_dir}/src/llama-arch.cpp" archcpp)
 
     set(ac_anchor [==[    { LLM_TENSOR_HC_ATTN_INJECT,                         "blk.%d.hc_attn_inject" },]==])
@@ -379,9 +390,29 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     {LLM_TENSOR_HC_FFN_DOWN_INJECT,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
     agrilla_edit(archcpp "archcpp/hc-ffn-down-inject-traits" "${ac_anchor}" "${ac_repl}")
 
+    set(ac_anchor [==[    { LLM_TENSOR_ATTN_GATE,                              "blk.%d.attn_gate" },]==])
+    set(ac_repl   [==[    { LLM_TENSOR_ATTN_GATE,                              "blk.%d.attn_gate" },
+    { LLM_TENSOR_ATTN_QKV_GATE,                          "blk.%d.attn_qkv_gate" },]==])
+    agrilla_edit(archcpp "archcpp/attn-qkv-gate-name" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    { LLM_TENSOR_SSM_ALPHA,                              "blk.%d.ssm_alpha" },]==])
+    set(ac_repl   [==[    { LLM_TENSOR_SSM_ALPHA,                              "blk.%d.ssm_alpha" },
+    { LLM_TENSOR_SSM_BETA_ALPHA_CAT,                     "blk.%d.ssm_beta_alpha" },]==])
+    agrilla_edit(archcpp "archcpp/ssm-beta-alpha-cat-name" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    {LLM_TENSOR_ATTN_GATE,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    set(ac_repl   [==[    {LLM_TENSOR_ATTN_GATE,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_ATTN_QKV_GATE,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    agrilla_edit(archcpp "archcpp/attn-qkv-gate-traits" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    {LLM_TENSOR_SSM_ALPHA,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    set(ac_repl   [==[    {LLM_TENSOR_SSM_ALPHA,                  {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_SSM_BETA_ALPHA_CAT,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    agrilla_edit(archcpp "archcpp/ssm-beta-alpha-cat-traits" "${ac_anchor}" "${ac_repl}")
+
     agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp}")
 
-    # ---- 7) src/llama-model.h — merged HC weight fields on the qwen4exp layer
+    # ---- 7) src/llama-model.h — merged weight fields on the qwen4exp layer
     file(READ "${fork_dir}/src/llama-model.h" modelh)
 
     set(mh_anchor [==[    struct ggml_tensor * hc_attn_inject = nullptr;]==])
@@ -393,6 +424,16 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     set(mh_repl   [==[    struct ggml_tensor * hc_ffn_inject  = nullptr;
     struct ggml_tensor * hc_ffn_down_inject = nullptr;]==])
     agrilla_edit(modelh "modelh/hc-ffn-down-inject" "${mh_anchor}" "${mh_repl}")
+
+    set(mh_anchor [==[    struct ggml_tensor * wqkv_gate = nullptr;]==])
+    set(mh_repl   [==[    struct ggml_tensor * wqkv_gate = nullptr;
+    struct ggml_tensor * wqkv_z = nullptr;      // qwen4exp: merged [qkv | z] (standard HF GGUFs)]==])
+    agrilla_edit(modelh "modelh/wqkv-z" "${mh_anchor}" "${mh_repl}")
+
+    set(mh_anchor [==[    struct ggml_tensor * ssm_alpha = nullptr;]==])
+    set(mh_repl   [==[    struct ggml_tensor * ssm_alpha = nullptr;
+    struct ggml_tensor * ssm_beta_alpha_cat = nullptr; // qwen4exp: merged [beta | alpha]]==])
+    agrilla_edit(modelh "modelh/ssm-beta-alpha-cat" "${mh_anchor}" "${mh_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-model.h" "${modelh}")
 
@@ -504,6 +545,137 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     agrilla_edit(modelsh "modelsh/hc-mix-decl" "${msh_anchor}" "${msh_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/models/models.h" "${modelsh}")
+
+    # ---- 11) qwen4exp linear-attention merged weights of the standard HF GGUFs
+    # attn_qkv_gate = [qkv | z] in one matrix; ssm_beta_alpha = [beta | alpha];
+    # ssm_a is absent from the standard exports (DeltaNet constant A = -1)
+    set(q4_anchor [==[        } else {
+            layer.wqkv       = create_tensor(tn(LLM_TENSOR_ATTN_QKV,   "weight", il), { n_embd, key_dim * 2 + value_dim }, 0);
+            layer.wqkv_gate  = create_tensor(tn(LLM_TENSOR_ATTN_GATE,  "weight", il), { n_embd, value_dim }, 0);
+            layer.ssm_conv1d = create_tensor(tn(LLM_TENSOR_SSM_CONV1D, "weight", il), { hparams.ssm_d_conv, conv_dim }, 0);
+            layer.ssm_dt     = create_tensor(tn(LLM_TENSOR_SSM_DT,     "bias",   il), { hparams.ssm_dt_rank }, 0);
+            layer.ssm_a      = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN,         il), { hparams.ssm_dt_rank }, 0);
+            layer.ssm_beta   = create_tensor(tn(LLM_TENSOR_SSM_BETA,   "weight", il), { n_embd, n_v_heads }, 0);
+            layer.ssm_alpha  = create_tensor(tn(LLM_TENSOR_SSM_ALPHA,  "weight", il), { n_embd, n_v_heads }, 0);
+            layer.ssm_norm   = create_tensor(tn(LLM_TENSOR_SSM_NORM,   "weight", il), { head_v_dim }, 0);
+            layer.ssm_out    = create_tensor(tn(LLM_TENSOR_SSM_OUT,    "weight", il), { value_dim, n_embd }, 0);
+        }]==])
+    set(q4_repl   [==[        } else {
+            // standard HF GGUFs (ggml-org converter): qkv|z and beta|alpha come as ONE
+            // merged matrix each; the separate legacy tensors stay as the fallback.
+            // ssm_a is absent from the standard exports: the graph falls back to A = -1
+            auto create_merged_ssm = [&](llm_tensor t_merged, llm_tensor t_a, llm_tensor t_b,
+                    int64_t n_in, int64_t n_a, int64_t n_b,
+                    ggml_tensor *& merged, ggml_tensor *& a, ggml_tensor *& b) {
+                merged = create_tensor(tn(t_merged, "weight", il), { n_in, n_a + n_b }, TENSOR_NOT_REQUIRED);
+                if (!merged) {
+                    a = create_tensor(tn(t_a, "weight", il), { n_in, n_a }, 0);
+                    b = create_tensor(tn(t_b, "weight", il), { n_in, n_b }, 0);
+                }
+            };
+            create_merged_ssm(LLM_TENSOR_ATTN_QKV_GATE, LLM_TENSOR_ATTN_QKV, LLM_TENSOR_ATTN_GATE, n_embd, key_dim * 2 + value_dim, value_dim,
+                    layer.wqkv_z, layer.wqkv, layer.wqkv_gate);
+            layer.ssm_conv1d = create_tensor(tn(LLM_TENSOR_SSM_CONV1D, "weight", il), { hparams.ssm_d_conv, conv_dim }, 0);
+            layer.ssm_dt     = create_tensor(tn(LLM_TENSOR_SSM_DT,     "bias",   il), { hparams.ssm_dt_rank }, 0);
+            layer.ssm_a      = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN,         il), { hparams.ssm_dt_rank }, TENSOR_NOT_REQUIRED);
+            create_merged_ssm(LLM_TENSOR_SSM_BETA_ALPHA_CAT, LLM_TENSOR_SSM_BETA, LLM_TENSOR_SSM_ALPHA, n_embd, n_v_heads, n_v_heads,
+                    layer.ssm_beta_alpha_cat, layer.ssm_beta, layer.ssm_alpha);
+            layer.ssm_norm   = create_tensor(tn(LLM_TENSOR_SSM_NORM,   "weight", il), { head_v_dim }, 0);
+            layer.ssm_out    = create_tensor(tn(LLM_TENSOR_SSM_OUT,    "weight", il), { value_dim, n_embd }, 0);
+        }]==])
+    agrilla_edit(q4exp "q4exp/ssm-merged-loader" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[    ggml_tensor * qkv_mixed = build_lora_mm(model.layers[il].wqkv, input, model.layers[il].wqkv_s);
+    qkv_mixed = ggml_reshape_3d(ctx0, qkv_mixed, qkv_mixed->ne[0], n_seq_tokens, n_seqs);
+    cb(qkv_mixed, "linear_attn_qkv_mixed", il);
+
+    ggml_tensor * z = build_lora_mm(model.layers[il].wqkv_gate, input, model.layers[il].wqkv_gate_s);
+    cb(z, "z", il);
+
+    return { qkv_mixed, z };
+}]==])
+    set(q4_repl   [==[    if (model.layers[il].wqkv_z) {
+        // qkv and z read the same input: one matmul, then the qkv rows and the z rows
+        ggml_tensor * qkvz = build_lora_mm(model.layers[il].wqkv_z, input);
+        cb(qkvz, "linear_attn_qkvz", il);
+
+        const int64_t n_z   = hparams.ssm_d_state * hparams.ssm_dt_rank;
+        const int64_t n_qkv = qkvz->ne[0] - n_z;
+
+        ggml_tensor * qkv_mixed = ggml_view_3d(ctx0, qkvz, n_qkv, n_seq_tokens, n_seqs, qkvz->nb[1], qkvz->nb[1] * n_seq_tokens, 0);
+        cb(qkv_mixed, "linear_attn_qkv_mixed", il);
+
+        ggml_tensor * z = ggml_view_2d(ctx0, qkvz, n_z, n_seq_tokens * n_seqs, qkvz->nb[1], ggml_row_size(qkvz->type, n_qkv));
+        cb(z, "z", il);
+
+        return { qkv_mixed, z };
+    }
+
+    ggml_tensor * qkv_mixed = build_lora_mm(model.layers[il].wqkv, input, model.layers[il].wqkv_s);
+    qkv_mixed = ggml_reshape_3d(ctx0, qkv_mixed, qkv_mixed->ne[0], n_seq_tokens, n_seqs);
+    cb(qkv_mixed, "linear_attn_qkv_mixed", il);
+
+    ggml_tensor * z = build_lora_mm(model.layers[il].wqkv_gate, input, model.layers[il].wqkv_gate_s);
+    cb(z, "z", il);
+
+    return { qkv_mixed, z };
+}]==])
+    agrilla_edit(q4exp "q4exp/build-qkvz-merged" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[    ggml_tensor * beta = build_lora_mm(model.layers[il].ssm_beta, cur, model.layers[il].ssm_beta_s);
+    beta = ggml_reshape_4d(ctx0, beta, 1, num_v_heads, n_seq_tokens, n_seqs);
+    cb(beta, "beta", il);
+
+    beta = ggml_sigmoid(ctx0, beta);
+    cb(beta, "beta_sigmoid", il);
+
+    ggml_tensor * alpha = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
+    alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
+    cb(alpha, "alpha", il);
+
+    ggml_tensor * alpha_biased   = ggml_add(ctx0, alpha, model.layers[il].ssm_dt);
+    ggml_tensor * alpha_softplus = ggml_softplus(ctx0, alpha_biased);
+    cb(alpha_softplus, "a_softplus", il);
+
+    ggml_tensor * gate = ggml_mul(ctx0, alpha_softplus, model.layers[il].ssm_a);  // -A_log.exp() * softplus]==])
+    set(q4_repl   [==[    ggml_tensor * beta  = nullptr;
+    ggml_tensor * alpha = nullptr;
+    if (model.layers[il].ssm_beta_alpha_cat) {
+        // beta and alpha read the same input: one matmul, then the beta rows and the alpha rows
+        ggml_tensor * ba = build_lora_mm(model.layers[il].ssm_beta_alpha_cat, cur);
+        cb(ba, "beta_alpha", il);
+
+        beta  = ggml_view_4d(ctx0, ba, 1, num_v_heads, n_seq_tokens, n_seqs,
+                ggml_element_size(ba), ba->nb[1], ba->nb[1] * n_seq_tokens, 0);
+        alpha = ggml_view_3d(ctx0, ba, num_v_heads, n_seq_tokens, n_seqs,
+                ba->nb[1], ba->nb[1] * n_seq_tokens, ggml_row_size(ba->type, num_v_heads));
+    } else {
+        beta = build_lora_mm(model.layers[il].ssm_beta, cur, model.layers[il].ssm_beta_s);
+        beta = ggml_reshape_4d(ctx0, beta, 1, num_v_heads, n_seq_tokens, n_seqs);
+
+        alpha = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
+        alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
+    }
+    cb(beta, "beta", il);
+
+    beta = ggml_sigmoid(ctx0, beta);
+    cb(beta, "beta_sigmoid", il);
+
+    cb(alpha, "alpha", il);
+
+    ggml_tensor * alpha_biased   = ggml_add(ctx0, alpha, model.layers[il].ssm_dt);
+    ggml_tensor * alpha_softplus = ggml_softplus(ctx0, alpha_biased);
+    cb(alpha_softplus, "a_softplus", il);
+
+    // standard HF GGUFs omit ssm_a: DeltaNet uses the constant A = -1
+    ggml_tensor * ssm_a = model.layers[il].ssm_a;
+    if (!ssm_a) {
+        ssm_a = ggml_fill(ctx0, ggml_new_tensor_1d(ctx0, GGML_TYPE_F32, 1), -1.0f);
+    }
+
+    ggml_tensor * gate = ggml_mul(ctx0, alpha_softplus, ssm_a);  // -A_log.exp() * softplus]==])
+    agrilla_edit(q4exp "q4exp/beta-alpha-merged" "${q4_anchor}" "${q4_repl}")
+
 
     # ---- 10) src/models/qwen4exp.cpp — build_hc_mix with the merged down|inject path
     set(q4_anchor [==[ggml_tensor * llama_model_qwen4exp::graph::build_hc_mix(

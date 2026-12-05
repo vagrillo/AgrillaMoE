@@ -1,6 +1,7 @@
 # AgrillaMoE
 
-**AgrillaMoE** is a dedicated `llama-server` build for **Qwen3.6-35B-A3B (MoE)**
+**AgrillaMoE** is a dedicated `llama-server` build for **Qwen3.6-35B-A3B and
+Qwen4-35B-A3B (MoE)**
 inference with the quantized GGUFs published by **Unsloth**, built on the
 [`vagrillo/llama.cpp`](https://github.com/vagrillo/llama.cpp) fork (branch
 `moe-expansion`) which implements runtime expansion of the routed experts.
@@ -49,10 +50,21 @@ inference with the quantized GGUFs published by **Unsloth**, built on the
 
    | model | signature | profile injected |
    |---|---|---|
+   | **Qwen4-35B-A3B** (`qwen4exp`) | arch `qwen4exp`, 40 decoder layers, 256 experts, top-8 | experts 20, thr 0.80, layers 25-39 |
    | Qwen3.6-35B-A3B | 40 layers, top-8 | experts 20, thr 0.80, layers 25-39 |
    | LiquidAI **LFM2.5-24B-A2B** (`lfm2moe`) | 40 layers, 64 experts, top-4 | experts **8**, thr 0.80, layers 25-39 |
    | NVIDIA **Nemotron 3.5 Bolt 74B-A9B** (`nemotron_h_moe`) | 88 hybrid layers, 496-expert LatentMoE pool, per-layer top-9 | experts **12**, thr 0.80, layers 60-87 |
    | other MoE | any | experts 20, thr 0.80 (no layer range) |
+
+   **Qwen4-35B-A3B** is fully supported — fixed **and** liquid expansion — on
+   the standard Hugging Face GGUFs (unsloth sharded quants included), with the
+   model's full architecture: hyper-connections, QSA sparse attention, PLE
+   n-gram embeddings (layer 1), hybrid 30 linear + 10 full attention layers,
+   and the MTP block consumed from the file. Both expansion modes compose with
+   `--moe-attn-filter full|linear` (restrict the expansion to one attention
+   type — e.g. the 10 full-attention layers only). See
+   [docs/qwen4-35b-a3b-moe-expansion.md](docs/qwen4-35b-a3b-moe-expansion.md)
+   for build, usage and caveats.
 
    The LFM2.5 profile doubles the routed budget (4 → 8) on the late layers —
    the conservative counterpart of the Qwen3.6 8 → 20 expansion. `--moe-reduce`

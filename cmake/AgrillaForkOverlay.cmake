@@ -133,6 +133,17 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         message(STATUS "AgrillaMoE overlay: pre-built UI assets carried over from the fork checkout")
     endif()
 
+    # ---- 1c) NEW UI provisioning script (ggml-org master): generates ui.cpp/ui.h
+    # natively (llama_ui_get_assets, already consumed by server-http.cpp) instead of
+    # the fork's old llama-ui-embed host tool, which rejects the standard Llama Chat
+    # asset layout. Templates live at LLAMA_SOURCE_DIR/ui/apps/chat (script default).
+    file(COPY "${CMAKE_SOURCE_DIR}/cmake/vendor/ui-assets.cmake"
+         DESTINATION "${overlay_dir}/scripts/")
+    file(MAKE_DIRECTORY "${overlay_dir}/ui/apps/chat")
+    file(COPY "${CMAKE_SOURCE_DIR}/cmake/vendor/ui-templates/ui.h.in"
+              "${CMAKE_SOURCE_DIR}/cmake/vendor/ui-templates/ui.cpp.in"
+         DESTINATION "${overlay_dir}/ui/apps/chat/")
+
     # ---- 2) src/llama-graph.cpp
     file(READ "${fork_dir}/src/llama-graph.cpp" graph)
 

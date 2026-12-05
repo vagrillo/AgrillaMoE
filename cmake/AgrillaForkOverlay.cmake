@@ -367,6 +367,17 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh}")
 
+    file(READ "${fork_dir}/src/llama-arch.h" archh2b)
+
+    set(ah_anchor [==[    LLM_TENSOR_NEXTN_HNORM,]==])
+    set(ah_repl   [==[    LLM_TENSOR_NEXTN_HNORM,
+    LLM_TENSOR_NEXTN_HC_HEAD_NORM, // qwen4exp (MTP block, standard HF GGUFs)
+    LLM_TENSOR_NEXTN_HC_HEAD_DOWN, // qwen4exp
+    LLM_TENSOR_NEXTN_HC_HEAD_UP,   // qwen4exp]==])
+    agrilla_edit(archh2b "archh2b/nextn-hc-head" "${ah_anchor}" "${ah_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh2b}")
+
     # ---- 6) src/llama-arch.cpp — names + tensor traits for the merged weights
     file(READ "${fork_dir}/src/llama-arch.cpp" archcpp)
 
@@ -411,6 +422,24 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     agrilla_edit(archcpp "archcpp/ssm-beta-alpha-cat-traits" "${ac_anchor}" "${ac_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp}")
+
+    file(READ "${fork_dir}/src/llama-arch.cpp" archcpp2b)
+
+    set(ac_anchor [==[    { LLM_TENSOR_NEXTN_HNORM,                            "blk.%d.nextn.hnorm" },]==])
+    set(ac_repl   [==[    { LLM_TENSOR_NEXTN_HNORM,                            "blk.%d.nextn.hnorm" },
+    { LLM_TENSOR_NEXTN_HC_HEAD_NORM,                     "blk.%d.nextn.hc_head_norm" },
+    { LLM_TENSOR_NEXTN_HC_HEAD_DOWN,                     "blk.%d.nextn.hc_head_down" },
+    { LLM_TENSOR_NEXTN_HC_HEAD_UP,                       "blk.%d.nextn.hc_head_up" },]==])
+    agrilla_edit(archcpp2b "archcpp2b/nextn-hc-head-name" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    {LLM_TENSOR_NEXTN_HNORM,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},]==])
+    set(ac_repl   [==[    {LLM_TENSOR_NEXTN_HNORM,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+    {LLM_TENSOR_NEXTN_HC_HEAD_NORM,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+    {LLM_TENSOR_NEXTN_HC_HEAD_DOWN,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+    {LLM_TENSOR_NEXTN_HC_HEAD_UP,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},]==])
+    agrilla_edit(archcpp2b "archcpp2b/nextn-hc-head-traits" "${ac_anchor}" "${ac_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp2b}")
 
     # ---- 7) src/llama-model.h — merged weight fields on the qwen4exp layer
     file(READ "${fork_dir}/src/llama-model.h" modelh)
@@ -475,6 +504,48 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     set(q4_anchor [==[    hc_head_norm = create_tensor(tn(LLM_TENSOR_HC_HEAD_NORM, "weight"), { hc_dim }, 0);]==])
     set(q4_repl   [==[    hc_head_norm = create_tensor(tn(LLM_TENSOR_HC_HEAD_NORM, "weight"), { n_embd, hc }, TENSOR_ALLOW_RESHAPE);]==])
     agrilla_edit(q4exp "q4exp/hc-head-norm-shape" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[    // flat [ple_head_dim, n_rows] gather target]==])
+    set(q4_repl   [==[    // MTP/nextn block (blk.N beyond n_layer): present in standard HF GGUFs. AgrillaMoE
+    // has no MTP graph, so its tensors are consumed (and unused) to balance the file.
+    // Dims mirror the full-attention layers; the per-layer arrays are sized n_layer_all.
+    for (int il = n_layer; il < n_layer_all; ++il) {
+        const int f = TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL;
+        const int64_t n_ff_exp_il = hparams.n_ff_exp_arr.empty() ? (n_ff / n_expert_used) : hparams.n_ff_exp_arr[il];
+        create_tensor(tn(LLM_TENSOR_ATTN_Q,   "weight", il), { n_embd, n_embd_head_k * n_head * 2 }, f);
+        create_tensor(tn(LLM_TENSOR_ATTN_K,   "weight", il), { n_embd, n_embd_k_gqa }, f);
+        create_tensor(tn(LLM_TENSOR_ATTN_V,   "weight", il), { n_embd, n_embd_v_gqa }, f);
+        create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", il), { n_embd_head_k * n_head, n_embd }, f);
+        create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", il), { n_embd_head_k }, f);
+        create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", il), { n_embd_head_k }, f);
+        create_tensor(tn(LLM_TENSOR_INDEXER_Q_PROJ, "weight", il), { n_embd, hparams.indexer_n_head * hparams.indexer_head_size }, f);
+        create_tensor(tn(LLM_TENSOR_INDEXER_K_PROJ, "weight", il), { n_embd, hparams.indexer_head_size }, f);
+        create_tensor(tn(LLM_TENSOR_INDEXER_Q_NORM, "weight", il), { hparams.indexer_head_size }, f);
+        create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM, "weight", il), { hparams.indexer_head_size }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,      "weight", il), { n_embd, n_expert }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS,     "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS,     "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,       "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE_INP_SHEXP, "weight", il), { n_embd }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP,     "weight", il), { n_embd, n_ff_shexp }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,       "weight", il), { n_embd, n_ff_shexp }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP,     "weight", il), { n_ff_shexp, n_embd }, f);
+        create_tensor(tn(LLM_TENSOR_HC_ATTN_NORM, "weight", il), { n_embd, hc }, f | TENSOR_ALLOW_RESHAPE);
+        create_tensor(tn(LLM_TENSOR_HC_ATTN_UP,   "weight", il), { hc_lr, hc_dim }, f);
+        create_tensor(tn(LLM_TENSOR_HC_ATTN_DOWN_INJECT, "weight", il), { hc_dim, hc_lr + hc }, f);
+        create_tensor(tn(LLM_TENSOR_HC_FFN_NORM, "weight", il), { n_embd, hc }, f | TENSOR_ALLOW_RESHAPE);
+        create_tensor(tn(LLM_TENSOR_HC_FFN_UP,   "weight", il), { hc_lr, hc_dim }, f);
+        create_tensor(tn(LLM_TENSOR_HC_FFN_DOWN_INJECT, "weight", il), { hc_dim, hc_lr + hc }, f);
+        create_tensor(tn(LLM_TENSOR_NEXTN_EH_PROJ, "weight", il), { 2 * n_embd, n_embd }, f);
+        create_tensor(tn(LLM_TENSOR_NEXTN_ENORM,   "weight", il), { n_embd }, f);
+        create_tensor(tn(LLM_TENSOR_NEXTN_HNORM,   "weight", il), { hc_dim }, f);
+        create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_NORM, "weight", il), { n_embd, hc }, f | TENSOR_ALLOW_RESHAPE);
+        create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_DOWN, "weight", il), { hc_dim, hc_lr }, f);
+        create_tensor(tn(LLM_TENSOR_NEXTN_HC_HEAD_UP,   "weight", il), { hc_lr, hc_dim }, f);
+    }
+
+    // flat [ple_head_dim, n_rows] gather target]==])
+    agrilla_edit(q4exp "q4exp/nextn-consume" "${q4_anchor}" "${q4_repl}")
 
     set(q4_anchor [==[        ggml_tensor * cur = build_hc_mix(res_hc,
                 model.layers[il].hc_attn_norm,

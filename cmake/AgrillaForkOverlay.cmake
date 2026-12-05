@@ -60,7 +60,9 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         execute_process(
             COMMAND git -C "${fork_dir}" ls-files --cached -- .
                     ":(exclude)src/llama-graph.cpp" ":(exclude)src/llama-context.cpp"
-                    ":(exclude)src/llama-vocab.cpp"
+                    ":(exclude)src/llama-vocab.cpp" ":(exclude)src/llama-arch.h"
+                    ":(exclude)src/llama-arch.cpp" ":(exclude)src/llama-model.h"
+                    ":(exclude)src/models/qwen4exp.cpp" ":(exclude)src/models/models.h"
             OUTPUT_VARIABLE agrilla_files
             ERROR_VARIABLE  agrilla_git_err
             RESULT_VARIABLE agrilla_git_rc
@@ -96,7 +98,12 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
                 agrilla_f MATCHES "\\.gguf$" OR
                 agrilla_f MATCHES "^src/llama-graph\\.cpp$" OR
                 agrilla_f MATCHES "^src/llama-context\\.cpp$" OR
-                agrilla_f MATCHES "^src/llama-vocab\\.cpp$")
+                agrilla_f MATCHES "^src/llama-vocab\\.cpp$" OR
+                agrilla_f MATCHES "^src/llama-arch\\.h$" OR
+                agrilla_f MATCHES "^src/llama-arch\\.cpp$" OR
+                agrilla_f MATCHES "^src/llama-model\\.h$" OR
+                agrilla_f MATCHES "^src/models/qwen4exp\\.cpp$" OR
+                agrilla_f MATCHES "^src/models/models\\.h$")
                 continue()
             endif()
             string(APPEND agrilla_files "${agrilla_f}\n")
@@ -331,6 +338,284 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     agrilla_edit(vocab "vocab/qwen4-pre" "${vc_anchor}" "${vc_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-vocab.cpp" "${vocab}")
+
+    # ---- 5) src/llama-arch.h — qwen4exp unified HC tensors (standard HF GGUFs)
+    # The ggml-org converter writes the hyper-connection down|inject weights as ONE
+    # merged matrix per module; the fork only knows the separate legacy ones.
+    file(READ "${fork_dir}/src/llama-arch.h" archh)
+
+    set(ah_anchor [==[    LLM_TENSOR_HC_ATTN_INJECT, // qwen4exp]==])
+    set(ah_repl   [==[    LLM_TENSOR_HC_ATTN_INJECT, // qwen4exp
+    LLM_TENSOR_HC_ATTN_DOWN_INJECT, // qwen4exp (standard HF GGUFs: merged down|inject)]==])
+    agrilla_edit(archh "archh/hc-attn-down-inject" "${ah_anchor}" "${ah_repl}")
+
+    set(ah_anchor [==[    LLM_TENSOR_HC_FFN_INJECT,  // qwen4exp]==])
+    set(ah_repl   [==[    LLM_TENSOR_HC_FFN_INJECT,  // qwen4exp
+    LLM_TENSOR_HC_FFN_DOWN_INJECT, // qwen4exp (standard HF GGUFs: merged down|inject)]==])
+    agrilla_edit(archh "archh/hc-ffn-down-inject" "${ah_anchor}" "${ah_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh}")
+
+    # ---- 6) src/llama-arch.cpp — names + tensor traits for the merged HC weights
+    file(READ "${fork_dir}/src/llama-arch.cpp" archcpp)
+
+    set(ac_anchor [==[    { LLM_TENSOR_HC_ATTN_INJECT,                         "blk.%d.hc_attn_inject" },]==])
+    set(ac_repl   [==[    { LLM_TENSOR_HC_ATTN_INJECT,                         "blk.%d.hc_attn_inject" },
+    { LLM_TENSOR_HC_ATTN_DOWN_INJECT,                    "blk.%d.hc_attn_down_inject" },]==])
+    agrilla_edit(archcpp "archcpp/hc-attn-down-inject-name" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    { LLM_TENSOR_HC_FFN_INJECT,                          "blk.%d.hc_ffn_inject" },]==])
+    set(ac_repl   [==[    { LLM_TENSOR_HC_FFN_INJECT,                          "blk.%d.hc_ffn_inject" },
+    { LLM_TENSOR_HC_FFN_DOWN_INJECT,                     "blk.%d.hc_ffn_down_inject" },]==])
+    agrilla_edit(archcpp "archcpp/hc-ffn-down-inject-name" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    {LLM_TENSOR_HC_ATTN_INJECT,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    set(ac_repl   [==[    {LLM_TENSOR_HC_ATTN_INJECT,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_HC_ATTN_DOWN_INJECT,        {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    agrilla_edit(archcpp "archcpp/hc-attn-down-inject-traits" "${ac_anchor}" "${ac_repl}")
+
+    set(ac_anchor [==[    {LLM_TENSOR_HC_FFN_INJECT,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    set(ac_repl   [==[    {LLM_TENSOR_HC_FFN_INJECT,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+    {LLM_TENSOR_HC_FFN_DOWN_INJECT,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
+    agrilla_edit(archcpp "archcpp/hc-ffn-down-inject-traits" "${ac_anchor}" "${ac_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp}")
+
+    # ---- 7) src/llama-model.h — merged HC weight fields on the qwen4exp layer
+    file(READ "${fork_dir}/src/llama-model.h" modelh)
+
+    set(mh_anchor [==[    struct ggml_tensor * hc_attn_inject = nullptr;]==])
+    set(mh_repl   [==[    struct ggml_tensor * hc_attn_inject = nullptr;
+    struct ggml_tensor * hc_attn_down_inject = nullptr;]==])
+    agrilla_edit(modelh "modelh/hc-attn-down-inject" "${mh_anchor}" "${mh_repl}")
+
+    set(mh_anchor [==[    struct ggml_tensor * hc_ffn_inject  = nullptr;]==])
+    set(mh_repl   [==[    struct ggml_tensor * hc_ffn_inject  = nullptr;
+    struct ggml_tensor * hc_ffn_down_inject = nullptr;]==])
+    agrilla_edit(modelh "modelh/hc-ffn-down-inject" "${mh_anchor}" "${mh_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-model.h" "${modelh}")
+
+    # ---- 8) src/models/qwen4exp.cpp — load the merged HC weights and use them
+    file(READ "${fork_dir}/src/models/qwen4exp.cpp" q4exp)
+
+    set(q4_anchor [==[        // two HC modules per layer: before the token mixer, before the MoE
+        layer.hc_attn_norm   = create_tensor(tn(LLM_TENSOR_HC_ATTN_NORM,   "weight", il), { hc_dim }, 0);
+        layer.hc_attn_down   = create_tensor(tn(LLM_TENSOR_HC_ATTN_DOWN,   "weight", il), { hc_dim, hc_lr }, 0);
+        layer.hc_attn_up     = create_tensor(tn(LLM_TENSOR_HC_ATTN_UP,     "weight", il), { hc_lr, hc_dim }, 0);
+        layer.hc_attn_inject = create_tensor(tn(LLM_TENSOR_HC_ATTN_INJECT, "weight", il), { hc_dim, hc }, 0);
+        layer.hc_ffn_norm    = create_tensor(tn(LLM_TENSOR_HC_FFN_NORM,    "weight", il), { hc_dim }, 0);
+        layer.hc_ffn_down    = create_tensor(tn(LLM_TENSOR_HC_FFN_DOWN,    "weight", il), { hc_dim, hc_lr }, 0);
+        layer.hc_ffn_up      = create_tensor(tn(LLM_TENSOR_HC_FFN_UP,      "weight", il), { hc_lr, hc_dim }, 0);
+        layer.hc_ffn_inject  = create_tensor(tn(LLM_TENSOR_HC_FFN_INJECT,  "weight", il), { hc_dim, hc }, 0);]==])
+    set(q4_repl   [==[        // two HC modules per layer: before the token mixer, before the MoE.
+        // standard HF GGUFs (ggml-org converter) write the down|inject weights as ONE
+        // merged matrix [hc_dim, hc_lr + hc]; the separate legacy tensors stay as the
+        // fallback for files written by the fork's own converter
+        auto create_merged = [&](llm_tensor t_merged, llm_tensor t_a, llm_tensor t_b,
+                int64_t n_in, int64_t n_a, int64_t n_b,
+                ggml_tensor *& merged, ggml_tensor *& a, ggml_tensor *& b) {
+            merged = create_tensor(tn(t_merged, "weight", il), { n_in, n_a + n_b }, TENSOR_NOT_REQUIRED);
+            if (!merged) {
+                a = create_tensor(tn(t_a, "weight", il), { n_in, n_a }, 0);
+                b = create_tensor(tn(t_b, "weight", il), { n_in, n_b }, 0);
+            }
+        };
+        layer.hc_attn_norm   = create_tensor(tn(LLM_TENSOR_HC_ATTN_NORM,   "weight", il), { n_embd, hc }, TENSOR_ALLOW_RESHAPE);
+        layer.hc_attn_up     = create_tensor(tn(LLM_TENSOR_HC_ATTN_UP,     "weight", il), { hc_lr, hc_dim }, 0);
+        create_merged(LLM_TENSOR_HC_ATTN_DOWN_INJECT, LLM_TENSOR_HC_ATTN_DOWN, LLM_TENSOR_HC_ATTN_INJECT, hc_dim, hc_lr, hc,
+                layer.hc_attn_down_inject, layer.hc_attn_down, layer.hc_attn_inject);
+        layer.hc_ffn_norm    = create_tensor(tn(LLM_TENSOR_HC_FFN_NORM,    "weight", il), { n_embd, hc }, TENSOR_ALLOW_RESHAPE);
+        layer.hc_ffn_up      = create_tensor(tn(LLM_TENSOR_HC_FFN_UP,      "weight", il), { hc_lr, hc_dim }, 0);
+        create_merged(LLM_TENSOR_HC_FFN_DOWN_INJECT, LLM_TENSOR_HC_FFN_DOWN, LLM_TENSOR_HC_FFN_INJECT, hc_dim, hc_lr, hc,
+                layer.hc_ffn_down_inject, layer.hc_ffn_down, layer.hc_ffn_inject);]==])
+    agrilla_edit(q4exp "q4exp/hc-merged-loader" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[    hc_head_norm = create_tensor(tn(LLM_TENSOR_HC_HEAD_NORM, "weight"), { hc_dim }, 0);]==])
+    set(q4_repl   [==[    hc_head_norm = create_tensor(tn(LLM_TENSOR_HC_HEAD_NORM, "weight"), { n_embd, hc }, TENSOR_ALLOW_RESHAPE);]==])
+    agrilla_edit(q4exp "q4exp/hc-head-norm-shape" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[        ggml_tensor * cur = build_hc_mix(res_hc,
+                model.layers[il].hc_attn_norm,
+                model.layers[il].hc_attn_down,
+                model.layers[il].hc_attn_up,
+                model.layers[il].hc_attn_inject,
+                &inject, il);]==])
+    set(q4_repl   [==[        ggml_tensor * cur = build_hc_mix(res_hc,
+                model.layers[il].hc_attn_norm,
+                model.layers[il].hc_attn_down,
+                model.layers[il].hc_attn_up,
+                model.layers[il].hc_attn_inject,
+                model.layers[il].hc_attn_down_inject,
+                &inject, il);]==])
+    agrilla_edit(q4exp "q4exp/hc-mix-call-attn" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[        cur = build_hc_mix(res_hc,
+                model.layers[il].hc_ffn_norm,
+                model.layers[il].hc_ffn_down,
+                model.layers[il].hc_ffn_up,
+                model.layers[il].hc_ffn_inject,
+                &inject, il);]==])
+    set(q4_repl   [==[        cur = build_hc_mix(res_hc,
+                model.layers[il].hc_ffn_norm,
+                model.layers[il].hc_ffn_down,
+                model.layers[il].hc_ffn_up,
+                model.layers[il].hc_ffn_inject,
+                model.layers[il].hc_ffn_down_inject,
+                &inject, il);]==])
+    agrilla_edit(q4exp "q4exp/hc-mix-call-ffn" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[    ggml_tensor * cur = build_hc_mix(res_hc,
+            model.hc_head_norm, model.hc_head_down, model.hc_head_up,
+            nullptr, nullptr, -1);]==])
+    set(q4_repl   [==[    ggml_tensor * cur = build_hc_mix(res_hc,
+            model.hc_head_norm, model.hc_head_down, model.hc_head_up,
+            nullptr, nullptr, nullptr, -1);]==])
+    agrilla_edit(q4exp "q4exp/hc-mix-call-head" "${q4_anchor}" "${q4_repl}")
+
+    set(q4_anchor [==[    // 2*sigmoid centres the scatter weights on 1, so a zero injection is a plain residual add
+    ggml_tensor * w = ggml_sigmoid(ctx0, ggml_scale(ctx0, inject, 1.0f / (float) hc));]==])
+    set(q4_repl   [==[    // 2*sigmoid centres the scatter weights on 1, so a zero injection is a plain residual add
+    ggml_tensor * w = ggml_sigmoid(ctx0, inject);]==])
+    agrilla_edit(q4exp "q4exp/hc-combine-noscale" "${q4_anchor}" "${q4_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/models/qwen4exp.cpp" "${q4exp}")
+
+    # ---- 9) src/models/models.h — build_hc_mix declaration with the merged weight
+    file(READ "${fork_dir}/src/models/models.h" modelsh)
+
+    set(msh_anchor [==[        ggml_tensor * build_hc_mix(
+                    ggml_tensor * x,
+                    ggml_tensor * w_norm,
+                    ggml_tensor * w_down,
+                    ggml_tensor * w_up,
+                    ggml_tensor * w_inject,
+                    ggml_tensor ** inject,
+                            int   il);]==])
+    set(msh_repl   [==[        ggml_tensor * build_hc_mix(
+                    ggml_tensor * x,
+                    ggml_tensor * w_norm,
+                    ggml_tensor * w_down,
+                    ggml_tensor * w_up,
+                    ggml_tensor * w_inject,
+                    ggml_tensor * w_down_inject,
+                    ggml_tensor ** inject,
+                            int   il);]==])
+    agrilla_edit(modelsh "modelsh/hc-mix-decl" "${msh_anchor}" "${msh_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/models/models.h" "${modelsh}")
+
+    # ---- 10) src/models/qwen4exp.cpp — build_hc_mix with the merged down|inject path
+    set(q4_anchor [==[ggml_tensor * llama_model_qwen4exp::graph::build_hc_mix(
+        ggml_tensor *  x,
+        ggml_tensor *  w_norm,
+        ggml_tensor *  w_down,
+        ggml_tensor *  w_up,
+        ggml_tensor *  w_inject,
+        ggml_tensor ** inject,
+        int            il) {
+    const int64_t hc     = hparams.dsv4_hc_mult;
+    const int64_t hc_dim = hc * n_embd;
+    const int64_t nt     = x->ne[2];
+
+    // grouped RMSNorm: reduce over one stream, then scale all streams with the [hc_dim] gamma
+    // the converter folded each gamma to (1 + w)
+    ggml_tensor * xn = ggml_rms_norm(ctx0, x, hparams.f_norm_rms_eps);
+    xn = ggml_reshape_2d(ctx0, xn, hc_dim, nt);
+    xn = ggml_mul(ctx0, xn, w_norm);
+    cb(xn, "hc_norm", il);
+
+    ggml_tensor * lo = build_lora_mm(w_down, xn);
+    lo = ggml_silu(ctx0, ggml_scale(ctx0, lo, 1.0f / (float) hc));
+    ggml_tensor * gate = ggml_sigmoid(ctx0, build_lora_mm(w_up, lo));
+    cb(gate, "hc_gate", il);
+
+    ggml_tensor * gated = ggml_mul(ctx0, xn, gate);
+    gated = ggml_reshape_3d(ctx0, gated, n_embd, hc, nt);
+
+    // collapse the streams by their mean
+    ggml_tensor * mixed = ggml_view_2d(ctx0, gated, n_embd, nt,
+            ggml_row_size(gated->type, n_embd) * hc, 0);
+    mixed = ggml_cont(ctx0, mixed);
+    for (int64_t c = 1; c < hc; ++c) {
+        ggml_tensor * s = ggml_view_2d(ctx0, gated, n_embd, nt,
+                ggml_row_size(gated->type, n_embd) * hc,
+                ggml_row_size(gated->type, n_embd) * c);
+        mixed = ggml_add(ctx0, mixed, s);
+    }
+    mixed = ggml_scale(ctx0, mixed, 1.0f / (float) hc);
+    cb(mixed, "hc_mixed", il);
+
+    if (inject) {
+        *inject = build_lora_mm(w_inject, xn);
+        cb(*inject, "hc_inject", il);
+    }
+
+    return mixed;
+}]==])
+    set(q4_repl   [==[ggml_tensor * llama_model_qwen4exp::graph::build_hc_mix(
+        ggml_tensor *  x,
+        ggml_tensor *  w_norm,
+        ggml_tensor *  w_down,
+        ggml_tensor *  w_up,
+        ggml_tensor *  w_inject,
+        ggml_tensor *  w_down_inject,
+        ggml_tensor ** inject,
+        int            il) {
+    const int64_t hc     = hparams.dsv4_hc_mult;
+    const int64_t hc_dim = hc * n_embd;
+    const int64_t nt     = x->ne[2];
+
+    // grouped RMSNorm: reduce over one stream, then scale all streams with the [n_embd, hc] gamma
+    // the converter folded each gamma to (1 + w)
+    ggml_tensor * xn = ggml_mul(ctx0, ggml_rms_norm(ctx0, x, hparams.f_norm_rms_eps), w_norm);
+    xn = ggml_reshape_2d(ctx0, xn, hc_dim, nt);
+    cb(xn, "hc_norm", il);
+
+    ggml_tensor * lo = nullptr;
+    if (w_down_inject) {
+        // one matmul for both: the hc_down rows, then the hc_inject rows
+        const int64_t n_lo = w_down_inject->ne[1] - hc;
+        ggml_tensor * lo_inject = build_lora_mm(w_down_inject, xn);
+        lo_inject = ggml_scale(ctx0, lo_inject, 1.0f / (float) hc);
+        lo     = ggml_view_2d(ctx0, lo_inject, n_lo, nt, lo_inject->nb[1], 0);
+        if (inject) {
+            *inject = ggml_view_2d(ctx0, lo_inject, hc, nt, lo_inject->nb[1], ggml_row_size(lo_inject->type, n_lo));
+            cb(*inject, "hc_inject", il);
+        }
+    } else {
+        lo = ggml_scale(ctx0, build_lora_mm(w_down, xn), 1.0f / (float) hc);
+    }
+    lo = ggml_silu(ctx0, lo);
+    ggml_tensor * gate = ggml_sigmoid(ctx0, build_lora_mm(w_up, lo));
+    cb(gate, "hc_gate", il);
+
+    ggml_tensor * gated = ggml_mul(ctx0, xn, gate);
+    gated = ggml_reshape_3d(ctx0, gated, n_embd, hc, nt);
+
+    // collapse the streams by their mean
+    ggml_tensor * mixed = ggml_view_2d(ctx0, gated, n_embd, nt,
+            ggml_row_size(gated->type, n_embd) * hc, 0);
+    mixed = ggml_cont(ctx0, mixed);
+    for (int64_t c = 1; c < hc; ++c) {
+        ggml_tensor * s = ggml_view_2d(ctx0, gated, n_embd, nt,
+                ggml_row_size(gated->type, n_embd) * hc,
+                ggml_row_size(gated->type, n_embd) * c);
+        mixed = ggml_add(ctx0, mixed, s);
+    }
+    mixed = ggml_scale(ctx0, mixed, 1.0f / (float) hc);
+    cb(mixed, "hc_mixed", il);
+
+    if (!w_down_inject && w_inject && inject) {
+        *inject = build_lora_mm(w_inject, xn);
+        cb(*inject, "hc_inject", il);
+    }
+
+    return mixed;
+}]==])
+    agrilla_edit(q4exp "q4exp/build-hc-mix" "${q4_anchor}" "${q4_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/models/qwen4exp.cpp" "${q4exp}")
 
     set(${out_var} "${overlay_dir}" PARENT_SCOPE)
 endfunction()

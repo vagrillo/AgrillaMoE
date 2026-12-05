@@ -456,7 +456,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         auto create_merged = [&](llm_tensor t_merged, llm_tensor t_a, llm_tensor t_b,
                 int64_t n_in, int64_t n_a, int64_t n_b,
                 ggml_tensor *& merged, ggml_tensor *& a, ggml_tensor *& b) {
-            merged = create_tensor(tn(t_merged, "weight", il), { n_in, n_a + n_b }, TENSOR_NOT_REQUIRED);
+            merged = create_tensor(tn(t_merged, "weight", il), { n_in, n_a + n_b }, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
             if (!merged) {
                 a = create_tensor(tn(t_a, "weight", il), { n_in, n_a }, 0);
                 b = create_tensor(tn(t_b, "weight", il), { n_in, n_b }, 0);
@@ -567,7 +567,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
             auto create_merged_ssm = [&](llm_tensor t_merged, llm_tensor t_a, llm_tensor t_b,
                     int64_t n_in, int64_t n_a, int64_t n_b,
                     ggml_tensor *& merged, ggml_tensor *& a, ggml_tensor *& b) {
-                merged = create_tensor(tn(t_merged, "weight", il), { n_in, n_a + n_b }, TENSOR_NOT_REQUIRED);
+                merged = create_tensor(tn(t_merged, "weight", il), { n_in, n_a + n_b }, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
                 if (!merged) {
                     a = create_tensor(tn(t_a, "weight", il), { n_in, n_a }, 0);
                     b = create_tensor(tn(t_b, "weight", il), { n_in, n_b }, 0);
@@ -577,7 +577,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
                     layer.wqkv_z, layer.wqkv, layer.wqkv_gate);
             layer.ssm_conv1d = create_tensor(tn(LLM_TENSOR_SSM_CONV1D, "weight", il), { hparams.ssm_d_conv, conv_dim }, 0);
             layer.ssm_dt     = create_tensor(tn(LLM_TENSOR_SSM_DT,     "bias",   il), { hparams.ssm_dt_rank }, 0);
-            layer.ssm_a      = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN,         il), { hparams.ssm_dt_rank }, TENSOR_NOT_REQUIRED);
+            layer.ssm_a      = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN,         il), { hparams.ssm_dt_rank }, TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL);
             create_merged_ssm(LLM_TENSOR_SSM_BETA_ALPHA_CAT, LLM_TENSOR_SSM_BETA, LLM_TENSOR_SSM_ALPHA, n_embd, n_v_heads, n_v_heads,
                     layer.ssm_beta_alpha_cat, layer.ssm_beta, layer.ssm_alpha);
             layer.ssm_norm   = create_tensor(tn(LLM_TENSOR_SSM_NORM,   "weight", il), { head_v_dim }, 0);

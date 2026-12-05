@@ -905,6 +905,14 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     const double agrilla_ept = agrilla::agrilla_moe_ext_current_ept();
     if (agrilla_ept > 0.0) {
         base["moe_experts_per_token"] = agrilla_ept;
+
+    // Compute average parameters per token (billions)
+    // Qwen4-35B-A3B: 3B base (non-expert) + 0.125B per expert (125M per expert)
+    // Formula: base_params (3B) + ept * params_per_expert (0.125B)
+    const double base_model_params = 3.0;  // 3B base (non-expert) params in billions
+    const double expert_params_per_token = 0.125;  // 125M per expert in billions
+    double params_per_token = 3.0 + agrilla_ept * 0.125;  // in billions
+    base["params_per_token_billions"] = std::round(params_per_token * 100.0) / 100.0;  // 2 decimal places
     }]==])
     agrilla_edit(srvcommon "srvcommon/to-json" "${sc_anchor}" "${sc_repl}")
 

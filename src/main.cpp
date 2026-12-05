@@ -1207,6 +1207,10 @@ int main(int argc, char ** argv) {
             if (t == "--moe-attn-filter") { ++i; }   // salta anche il valore
             continue;
         }
+        // prefill pause: tradotto in env-var da setup_moe_ext(), non per il server
+        if (t == "--moe-no-prefill") {
+            continue;
+        }
         clean.push_back(t);
     }
 

@@ -66,7 +66,8 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
             RESULT_VARIABLE agrilla_git_rc
             OUTPUT_STRIP_TRAILING_WHITESPACE)
         if (agrilla_git_rc EQUAL 0 AND NOT agrilla_files STREQUAL "")
-            file(WRITE "${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt" "${agrilla_files}\n")            execute_process(
+            file(WRITE "${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt" "${agrilla_files}\n")
+            execute_process(
                 COMMAND tar -cf - -C "${fork_dir}" "--files-from=${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt"
                 COMMAND tar -xf - -C "${overlay_dir}"
                 RESULT_VARIABLE agrilla_tar_rc

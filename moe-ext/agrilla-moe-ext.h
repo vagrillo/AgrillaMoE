@@ -192,6 +192,11 @@ void agrilla_moe_liquid_stats_bounds(int il, int k_native, float & min_k, float 
 // extra graph nodes to reserve for the features (looping adds whole block passes)
 uint32_t agrilla_moe_extra_nodes(int n_layer);
 
+// running mean of active experts per token over all expanded layers (expansion
+// stats enabled): updated each stats window, 0 before the first window
+void  agrilla_moe_ext_note_ept(double ept);
+double agrilla_moe_ext_current_ept();
+
 // after the compute: accumulate and print the loop turns/token line
 void agrilla_moe_loop_readback(int64_t n_tokens, uint32_t stats_every, const void * owner);
 

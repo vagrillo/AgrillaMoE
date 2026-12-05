@@ -740,6 +740,16 @@ static int agrilla_stats_interval() {
     return 128;
 }
 
+namespace { double g_agrilla_ept_mean = 0.0; }
+
+void agrilla_moe_ext_note_ept(double ept) {
+    g_agrilla_ept_mean = ept;
+}
+
+double agrilla_moe_ext_current_ept() {
+    return g_agrilla_ept_mean;
+}
+
 int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
         const uint32_t * recr_flags, int recr_n) {
     int stats = -1;

@@ -145,3 +145,8 @@ target_include_directories(agrillamoe-moe-ext-test PRIVATE
 target_link_libraries(agrillamoe-moe-ext-test PRIVATE ggml-cpu ggml-base)
 add_test(NAME moe-ext COMMAND agrillamoe-moe-ext-test)
 
+
+# AgrillaMoE: the server-context static lib reads the experts/token mean from moe-ext
+if (TARGET server-context)
+    target_include_directories(server-context PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/moe-ext")
+endif()

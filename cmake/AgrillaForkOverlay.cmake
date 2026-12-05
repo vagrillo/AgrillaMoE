@@ -63,6 +63,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
                     ":(exclude)src/llama-vocab.cpp" ":(exclude)src/llama-arch.h"
                     ":(exclude)src/llama-arch.cpp" ":(exclude)src/llama-model.h"
                     ":(exclude)src/models/qwen4exp.cpp" ":(exclude)src/models/models.h"
+                    ":(exclude)tools/server/server-common.cpp"
             OUTPUT_VARIABLE agrilla_files
             ERROR_VARIABLE  agrilla_git_err
             RESULT_VARIABLE agrilla_git_rc
@@ -282,6 +283,19 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     set(cx_repl   [==[    agrilla::agrilla_moe_loop_readback((int64_t) ubatch.n_tokens, cparams.moe_stats_every, (const void *) res);
     if (cparams.moe_stats_every > 0 && !cparams.warmup && !res->moe_expert_counts.empty()) {]==])
     agrilla_edit(context "loop/turns-readback" "${cx_anchor}" "${cx_repl}")
+
+    set(cx_anchor [==[            snprintf(buf, sizeof(buf), " | mean %.1f\n", sum / nl);
+            line += buf;
+            // stderr, see the startup banner comment above
+            fputs(line.c_str(), stderr);]==])
+    set(cx_repl   [==[            snprintf(buf, sizeof(buf), " | mean %.1f\n", sum / nl);
+            line += buf;
+            // stderr, see the startup banner comment above
+            fputs(line.c_str(), stderr);
+
+            // AgrillaMoE: expose the running mean to the server (timings.moe_experts_per_token)
+            agrilla::agrilla_moe_ext_note_ept(sum / nl);]==])
+    agrilla_edit(context "context/note-ept" "${cx_anchor}" "${cx_repl}")
 
     set(cx_anchor [==[    if (cparams.moe_experts > 0) {
         res += model.hparams.n_layer() * 50;
@@ -859,6 +873,31 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     agrilla_edit(q4exp "q4exp/build-hc-mix" "${q4_anchor}" "${q4_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/models/qwen4exp.cpp" "${q4exp}")
+
+    # ---- 12) tools/server/server-common.cpp — experts/token nelle timings
+    file(READ "${fork_dir}/tools/server/server-common.cpp" srvcommon)
+
+    set(sc_anchor [==[#include "server-common.h"]==])
+    set(sc_repl   [==[#include "server-common.h"
+#include "agrilla-moe-ext.h"]==])
+    agrilla_edit(srvcommon "srvcommon/include" "${sc_anchor}" "${sc_repl}")
+
+    set(sc_anchor [==[    if (n_draft_tokens > 0) {
+        base["draft_n"]          = n_draft_tokens;
+        base["draft_n_accepted"] = n_draft_accepted;
+    }]==])
+    set(sc_repl   [==[    if (n_draft_tokens > 0) {
+        base["draft_n"]          = n_draft_tokens;
+        base["draft_n_accepted"] = n_draft_accepted;
+    }
+
+    const double agrilla_ept = agrilla::agrilla_moe_ext_current_ept();
+    if (agrilla_ept > 0.0) {
+        base["moe_experts_per_token"] = agrilla_ept;
+    }]==])
+    agrilla_edit(srvcommon "srvcommon/to-json" "${sc_anchor}" "${sc_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/tools/server/server-common.cpp" "${srvcommon}")
 
     set(${out_var} "${overlay_dir}" PARENT_SCOPE)
 endfunction()

@@ -276,6 +276,8 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         // AgrillaMoE: note the startup static expansion (per-request moe_reset)
         agrilla::agrilla_moe_ext_note_startup_static(cparams.moe_experts, cparams.moe_expert_threshold,
                 cparams.moe_layer_start, cparams.moe_layer_end);
+        // AgrillaMoE: routed-expert dims for the params/token estimate
+        agrilla::agrilla_moe_ext_note_model_dims((int) hparams.n_embd, (int) hparams.n_ff_exp());
     }
 
     // TODO: more generic
@@ -324,7 +326,9 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
             fputs(line.c_str(), stderr);
 
             // AgrillaMoE: expose the running mean to the server (timings.moe_experts_per_token)
-            agrilla::agrilla_moe_ext_note_ept(sum / nl);]==])
+            agrilla::agrilla_moe_ext_note_ept(sum / nl);
+            // and the per-layer detail for the params/token estimate
+            agrilla::agrilla_moe_ext_note_ept_detail(sum, nl);]==])
     agrilla_edit(context "context/note-ept" "${cx_anchor}" "${cx_repl}")
 
     set(cx_anchor [==[    if (cparams.moe_experts > 0) {
@@ -926,13 +930,14 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     if (agrilla_ept > 0.0) {
         base["moe_experts_per_token"] = agrilla_ept;
 
-    // Compute average parameters per token (billions)
-    // Qwen4-35B-A3B: 3B base (non-expert) + 0.125B per expert (125M per expert)
-    // Formula: base_params (3B) + ept * params_per_expert (0.125B)
-    const double base_model_params = 3.0;  // 3B base (non-expert) params in billions
-    const double expert_params_per_token = 0.125;  // 125M per expert in billions
-    double params_per_token = 3.0 + agrilla_ept * 0.125;  // in billions
-    base["params_per_token_billions"] = std::round(params_per_token * 100.0) / 100.0;  // 2 decimal places
+    // active parameters per token over the whole model: base (stock top-K,
+    // env AGRILLA_BASE_PARAMS_B, default 3.0 = Qwen4-35B-A3B) plus the extra
+    // kept experts of the expanded layers at their real routed-expert weight
+    // (3 * n_embd * n_ff_exp per expert and layer, from the model dims)
+    const double agrilla_ppt = agrilla::agrilla_moe_ext_params_per_token_billions();
+    if (agrilla_ppt > 0.0) {
+        base["params_per_token_billions"] = std::round(agrilla_ppt * 100.0) / 100.0;
+    }
     }]==])
     agrilla_edit(srvcommon "srvcommon/to-json" "${sc_anchor}" "${sc_repl}")
 

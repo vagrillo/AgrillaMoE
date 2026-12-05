@@ -238,6 +238,21 @@ uint32_t agrilla_moe_extra_nodes(int n_layer);
 void  agrilla_moe_ext_note_ept(double ept);
 double agrilla_moe_ext_current_ept();
 
+// model dims for the params/token estimate: the routed-expert FFN is
+// gate+up+down = 3 * n_embd * n_ff_exp weights per expert and layer
+void   agrilla_moe_ext_note_model_dims(int n_embd, int n_ff_exp);
+
+// detailed note from the fork stats window: sum of the per-layer kept-expert
+// averages over the expanded layers and how many layers reported
+void   agrilla_moe_ext_note_ept_detail(double sum_kept, int nl_layers);
+
+// active parameters per token in billions over the WHOLE model:
+//   base (env AGRILLA_BASE_PARAMS_B, default 3.0 = Qwen4-35B-A3B)
+//   + (sum_kept - nl_layers * k_native) * (3 * n_embd * n_ff_exp) / 1e9
+// i.e. the stock top-K accounts for the base figure and only the extra kept
+// experts of the expanded layers add parameters. 0.0 without stats.
+double agrilla_moe_ext_params_per_token_billions();
+
 // after the compute: accumulate and print the loop turns/token line
 void agrilla_moe_loop_readback(int64_t n_tokens, uint32_t stats_every, const void * owner);
 

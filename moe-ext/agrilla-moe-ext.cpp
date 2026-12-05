@@ -375,8 +375,12 @@ uint64_t agrilla_moe_ext_apply_request(int n_layer,
         la.overridden = false;
         agrilla_moe_ext_set_filter(s.filter);
         t_last_experts.store(experts, std::memory_order_relaxed);
-        fprintf(stderr, "moe: request override: reset to the startup configuration (N=%d, thr %.2f, layers %d..%d)\n",
-                experts, threshold, layer_start, layer_end);
+        if (s.experts > 0) {
+            fprintf(stderr, "moe: request override: reset to the startup configuration (N=%d, thr %.2f, layers %d..%d)\n",
+                    experts, threshold, layer_start, layer_end);
+        } else {
+            fprintf(stderr, "moe: request override: reset to the startup configuration (liquid-only startup, no static expansion)\n");
+        }
     } else if (r.off) {
         experts = 0;
         la.cfg.enabled = false;
@@ -424,15 +428,25 @@ uint64_t agrilla_moe_ext_apply_request(int n_layer,
         } else if (want_static) {
             la.cfg.enabled = false;
             la.overridden  = true;
+            // when the startup was liquid-only (no static expansion) the cparams
+            // carry inert defaults (N=0, range 0..0, thr 0): fall back to the
+            // documented defaults instead of inheriting them
+            const bool startup_static_absent = agrilla_static_startup_state().experts <= 0;
             experts = r.experts;
             if (r.threshold >= 0.0f) {
                 threshold = r.threshold;
+            } else if (startup_static_absent && threshold <= 0.0f) {
+                threshold = 0.8f;
             }
             if (r.layer_start >= 0) {
                 layer_start = std::min(r.layer_start, n_layer - 1);
+            } else if (startup_static_absent) {
+                layer_start = 0;
             }
             if (r.layer_end >= 0) {
                 layer_end = std::min(std::max(r.layer_end, layer_start), n_layer - 1);
+            } else if (startup_static_absent) {
+                layer_end = n_layer - 1;
             }
             t_last_experts.store(experts, std::memory_order_relaxed);
             fprintf(stderr, "moe: request override: static mode (N=%d, thr %.2f, layers %d..%d)\n",
@@ -954,7 +968,13 @@ static int agrilla_stats_interval() {
     return 128;
 }
 
-namespace { double g_agrilla_ept_mean = 0.0; }
+namespace {
+double  g_agrilla_ept_mean   = 0.0;
+double  g_agrilla_ept_sum    = 0.0;   // sum of per-layer kept-expert averages
+int     g_agrilla_ept_nl     = 0;     // expanded layers that reported
+double  g_agrilla_ppe_b      = 0.0;   // routed-expert weights per expert per layer, billions
+int32_t g_agrilla_k_native   = 0;
+}
 
 void agrilla_moe_ext_note_ept(double ept) {
     g_agrilla_ept_mean = ept;
@@ -964,9 +984,35 @@ double agrilla_moe_ext_current_ept() {
     return g_agrilla_ept_mean;
 }
 
+void agrilla_moe_ext_note_model_dims(int n_embd, int n_ff_exp) {
+    g_agrilla_ppe_b = 3.0 * n_embd * n_ff_exp / 1e9;
+}
+
+void agrilla_moe_ext_note_ept_detail(double sum_kept, int nl_layers) {
+    g_agrilla_ept_sum = sum_kept;
+    g_agrilla_ept_nl  = nl_layers;
+}
+
+double agrilla_moe_ext_params_per_token_billions() {
+    if (g_agrilla_ept_nl <= 0 || g_agrilla_ppe_b <= 0.0) {
+        return 0.0;
+    }
+    double base = 3.0;
+    if (const char * env = getenv("AGRILLA_BASE_PARAMS_B")) {
+        const double v = strtod(env, nullptr);
+        if (v > 0.0) {
+            base = v;
+        }
+    }
+    const double extra = g_agrilla_ept_sum - (double) g_agrilla_ept_nl * g_agrilla_k_native;
+    return base + extra * g_agrilla_ppe_b;
+}
+
 int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
         const uint32_t * recr_flags, int recr_n) {
     int stats = -1;
+
+    g_agrilla_k_native = k_native;
 
     // attention-type filter (--moe-attn-filter): take the per-layer flags of the
     // fork hparams (hybrid architectures only; nullptr = not available/inert).

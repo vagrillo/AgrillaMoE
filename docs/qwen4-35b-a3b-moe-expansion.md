@@ -163,6 +163,7 @@ UI shows next to the tok/s badge.
 
 ## References
 
+- **MoE expert-budget expansion paper**: ["Layer-Scoped Expert-Budget Expansion Discovers Succinct Convergence in Sparse Mixture-of-Experts Reasoning"](https://zenodo.org/records/22255483) (DOI 10.5281/zenodo.22255483) — the method replicated here (fixed gate profile and liquid expansion)
 - upstream model support: ggml-org/llama.cpp PR #33626
 - commits: `7560cb5` (vocab), `19926ef` (HC merged), `0a0a203`+`94f905c`+
   `acd5495` (qkv/beta merged + ssm_a), `eea7485`+`8a0fa92` (MTP consumption),

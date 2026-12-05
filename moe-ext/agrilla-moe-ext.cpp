@@ -21,11 +21,13 @@
 #include "ggml-backend.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <utility>
 
 namespace agrilla {
@@ -201,7 +203,8 @@ static bool agrilla_parse_bands(const std::string & spec, std::vector<agrilla_li
 
 // ---------------------------------------------------------------- config
 
-const agrilla_liquid_config & agrilla_moe_liquid_cfg() {
+// startup configuration from the environment (parsed once)
+static const agrilla_liquid_config & agrilla_moe_liquid_startup_cfg() {
     static const agrilla_liquid_config c = [] {
         agrilla_liquid_config c;
         if (!agrilla_env_on("LLAMA_MOE_LIQUID")) {
@@ -244,6 +247,217 @@ const agrilla_liquid_config & agrilla_moe_liquid_cfg() {
         return c;
     }();
     return c;
+}
+
+// active liquid configuration: address-stable copy of the startup config that
+// a per-request override can swap under the mutex (see agrilla_moe_ext_apply_request)
+namespace {
+struct agrilla_liquid_active {
+    std::mutex           mtx;
+    agrilla_liquid_config cfg;
+    bool                 overridden = false;
+    agrilla_liquid_active() : cfg(agrilla_moe_liquid_startup_cfg()) {}
+};
+agrilla_liquid_active & agrilla_liquid_active_state() {
+    static agrilla_liquid_active s;
+    return s;
+}
+} // namespace
+
+const agrilla_liquid_config & agrilla_moe_liquid_cfg() {
+    return agrilla_liquid_active_state().cfg;
+}
+
+// ------------------------------------------------------- per-request override
+
+namespace {
+
+std::mutex & agrilla_req_mtx() {
+    static std::mutex m;
+    return m;
+}
+
+agrilla_moe_request     t_req;
+std::atomic<uint64_t>   t_req_version{0};
+std::atomic<uint64_t>   t_req_applied{0};
+std::atomic<int32_t>    t_last_experts{0};
+
+// startup values of the static expansion + attention filter, for moe_reset
+struct agrilla_static_startup {
+    int32_t     experts    = 0;
+    float       threshold  = 0.0f;
+    int32_t     ls         = 0;
+    int32_t     le         = 0;
+    std::string filter     = "all";
+};
+agrilla_static_startup & agrilla_static_startup_state() {
+    static agrilla_static_startup s;
+    return s;
+}
+
+bool agrilla_filter_from_name(const std::string & name, int & mode) {
+    if (agrilla_eqi(name.c_str(), "all"))    { mode = AGRILLA_ATTN_ALL;    return true; }
+    if (agrilla_eqi(name.c_str(), "full"))   { mode = AGRILLA_ATTN_FULL;   return true; }
+    if (agrilla_eqi(name.c_str(), "linear")) { mode = AGRILLA_ATTN_LINEAR; return true; }
+    return false;
+}
+
+} // namespace
+
+uint64_t agrilla_moe_ext_set_request(const agrilla_moe_request & req) {
+    std::lock_guard<std::mutex> lk(agrilla_req_mtx());
+    t_req = req;
+    return t_req_version.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+void agrilla_moe_ext_note_startup_static(int32_t experts, float threshold,
+        int32_t layer_start, int32_t layer_end) {
+    auto & s = agrilla_static_startup_state();
+    std::lock_guard<std::mutex> lk(agrilla_req_mtx());
+    s.experts   = experts;
+    s.threshold = threshold;
+    s.ls        = layer_start;
+    s.le        = layer_end;
+    t_last_experts.store(experts, std::memory_order_relaxed);
+}
+
+static void agrilla_moe_ext_set_filter(const std::string & name) {
+    int mode = -1;
+    if (!agrilla_filter_from_name(name, mode)) {
+        fprintf(stderr, "moe: attention filter: invalid filter '%s' (expected all, full or linear) -> ignored\n",
+                name.c_str());
+        return;
+    }
+    agrilla_attn_filter_state & s = agrilla_attn_filter_state_mutable();
+    s.mode  = mode;
+    s.valid = mode != AGRILLA_ATTN_ALL && !s.recr.empty();
+    if (s.valid) {
+        int n_linear = 0;
+        for (uint8_t f : s.recr) {
+            n_linear += f ? 1 : 0;
+        }
+        fprintf(stderr, "moe: attention filter: %s-attention layers only (%d full, %d linear of %d) [request]\n",
+                mode == AGRILLA_ATTN_FULL ? "full" : "linear",
+                (int) s.recr.size() - n_linear, n_linear, (int) s.recr.size());
+    }
+}
+
+uint64_t agrilla_moe_ext_apply_request(int n_layer,
+        int32_t & experts, float & threshold, int32_t & layer_start, int32_t & layer_end) {
+    const uint64_t v = t_req_version.load(std::memory_order_acquire);
+    if (v == 0 || v == t_req_applied.load(std::memory_order_relaxed)) {
+        return v;
+    }
+
+    agrilla_moe_request r;
+    {
+        std::lock_guard<std::mutex> lk(agrilla_req_mtx());
+        r = t_req;
+    }
+    if (!r.present) {
+        t_req_applied.store(v, std::memory_order_release);
+        return v;
+    }
+
+    auto & la = agrilla_liquid_active_state();
+    std::lock_guard<std::mutex> lk2(la.mtx);
+
+    if (r.reset) {
+        const auto & s = agrilla_static_startup_state();
+        {
+            std::lock_guard<std::mutex> lk3(agrilla_req_mtx());
+            experts     = s.experts;
+            threshold   = s.threshold;
+            layer_start = s.ls;
+            layer_end   = s.le;
+        }
+        la.cfg        = agrilla_moe_liquid_startup_cfg();
+        la.overridden = false;
+        agrilla_moe_ext_set_filter(s.filter);
+        t_last_experts.store(experts, std::memory_order_relaxed);
+        fprintf(stderr, "moe: request override: reset to the startup configuration (N=%d, thr %.2f, layers %d..%d)\n",
+                experts, threshold, layer_start, layer_end);
+    } else if (r.off) {
+        experts = 0;
+        la.cfg.enabled = false;
+        t_last_experts.store(0, std::memory_order_relaxed);
+        agrilla_moe_ext_note_ept(0.0);
+        fprintf(stderr, "moe: request override: expansion off (stock top-K routing)\n");
+    } else {
+        const bool want_static  = r.experts >= 2;
+        const bool liquid_field = r.liquid != -1 || !r.liquid_rules.empty() || !r.liquid_index.empty();
+        const bool want_liquid  = r.liquid == 1 || (r.liquid == -1 && liquid_field && !want_static);
+
+        if (want_liquid) {
+            agrilla_liquid_config c = la.overridden ? la.cfg : agrilla_moe_liquid_startup_cfg();
+            if (!r.liquid_rules.empty()) {
+                std::vector<agrilla_liquid_band> bands;
+                if (agrilla_parse_bands(r.liquid_rules, bands) && !bands.empty()) {
+                    c.bands = bands;
+                } else {
+                    fprintf(stderr, "moe: request override: invalid moe_liquid_rules '%s' -> bands kept\n",
+                            r.liquid_rules.c_str());
+                }
+            }
+            if (!r.liquid_index.empty()) {
+                agrilla_liquid_index idx;
+                if (agrilla_moe_liquid_parse_index(r.liquid_index, idx)) {
+                    c.index = idx;
+                } else {
+                    fprintf(stderr, "moe: request override: unknown moe_liquid_index '%s' -> kept\n",
+                            r.liquid_index.c_str());
+                }
+            }
+            c.enabled      = true;
+            la.cfg         = c;
+            la.overridden  = true;
+            int maxe = 0;
+            for (const auto & b : c.bands) {
+                maxe = std::max(maxe, b.top_e);
+            }
+            if (experts < maxe) {
+                experts = maxe;   // mask-slot budget must cover the widest band
+            }
+            t_last_experts.store(experts, std::memory_order_relaxed);
+            fprintf(stderr, "moe: request override: liquid mode (index %s, %d band(s), topE up to %d)\n",
+                    agrilla_moe_liquid_index_name(c.index), (int) c.bands.size(), maxe);
+        } else if (want_static) {
+            la.cfg.enabled = false;
+            la.overridden  = true;
+            experts = r.experts;
+            if (r.threshold >= 0.0f) {
+                threshold = r.threshold;
+            }
+            if (r.layer_start >= 0) {
+                layer_start = std::min(r.layer_start, n_layer - 1);
+            }
+            if (r.layer_end >= 0) {
+                layer_end = std::min(std::max(r.layer_end, layer_start), n_layer - 1);
+            }
+            t_last_experts.store(experts, std::memory_order_relaxed);
+            fprintf(stderr, "moe: request override: static mode (N=%d, thr %.2f, layers %d..%d)\n",
+                    experts, threshold, layer_start, layer_end);
+        } else if (r.liquid == 0) {
+            la.cfg.enabled = false;
+            la.overridden  = true;
+            fprintf(stderr, "moe: request override: liquid off\n");
+        }
+        if (!r.attn_filter.empty()) {
+            agrilla_moe_ext_set_filter(r.attn_filter);
+        }
+    }
+
+    t_req_applied.store(v, std::memory_order_release);
+    return v;
+}
+
+const char * agrilla_moe_ext_mode_string() {
+    auto & la = agrilla_liquid_active_state();
+    std::lock_guard<std::mutex> lk(la.mtx);
+    if (la.cfg.enabled) {
+        return "liquid";
+    }
+    return t_last_experts.load(std::memory_order_relaxed) > 0 ? "static" : "off";
 }
 
 const agrilla_loop_config & agrilla_moe_loop_cfg() {
@@ -755,12 +969,16 @@ int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
     int stats = -1;
 
     // attention-type filter (--moe-attn-filter): take the per-layer flags of the
-    // fork hparams (hybrid architectures only; nullptr = not available/inert)
+    // fork hparams (hybrid architectures only; nullptr = not available/inert).
+    // the flags are stored even when the startup filter is "all", so a
+    // per-request filter change can still be honored
     {
         agrilla_attn_filter_state & s = agrilla_attn_filter_state_mutable();
+        if (recr_flags && recr_n > 0) {
+            s.recr.assign(recr_flags, recr_flags + std::min(recr_n, n_layer));
+        }
         if (s.mode != AGRILLA_ATTN_ALL) {
-            if (recr_flags && recr_n > 0) {
-                s.recr.assign(recr_flags, recr_flags + std::min(recr_n, n_layer));
+            if (!s.recr.empty()) {
                 s.valid = true;
                 int n_linear = 0;
                 for (uint8_t f : s.recr) {
@@ -772,6 +990,13 @@ int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
             } else {
                 fprintf(stderr, "moe: attention filter: model without per-layer attention types (non-hybrid) -> filter ignored\n");
             }
+        }
+        // startup filter spec, for the per-request moe_reset
+        {
+            auto & st = agrilla_static_startup_state();
+            std::lock_guard<std::mutex> lk(agrilla_req_mtx());
+            st.filter = s.mode == AGRILLA_ATTN_FULL ? "full" :
+                        s.mode == AGRILLA_ATTN_LINEAR ? "linear" : "all";
         }
     }
 

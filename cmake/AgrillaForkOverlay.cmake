@@ -273,11 +273,30 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         if (agrilla_stats >= 0) {
             cparams.moe_stats_every = (uint32_t) agrilla_stats;
         }
+        // AgrillaMoE: note the startup static expansion (per-request moe_reset)
+        agrilla::agrilla_moe_ext_note_startup_static(cparams.moe_experts, cparams.moe_expert_threshold,
+                cparams.moe_layer_start, cparams.moe_layer_end);
     }
 
     // TODO: more generic
 ]==])
     agrilla_edit(context "context/setup" "${cx_anchor}" "${cx_repl}")
+
+    set(cx_anchor [==[int llama_context::decode(const llama_batch & batch_inp) {
+    // MTP hook batches carry both token (next-token id) and embd (h_nextn row),
+    // so accept either present rather than requiring exactly one.
+]==])
+    set(cx_repl   [==[int llama_context::decode(const llama_batch & batch_inp) {
+    // AgrillaMoE: per-request MoE expansion override (chat API moe_* fields):
+    // apply a pending override to the cparams in place before the graph build
+    agrilla::agrilla_moe_ext_apply_request((int) model.hparams.n_layer(),
+            cparams.moe_experts, cparams.moe_expert_threshold,
+            cparams.moe_layer_start, cparams.moe_layer_end);
+
+    // MTP hook batches carry both token (next-token id) and embd (h_nextn row),
+    // so accept either present rather than requiring exactly one.
+]==])
+    agrilla_edit(context "context/request-override" "${cx_anchor}" "${cx_repl}")
 
     set(cx_anchor [==[            const float min_cnt = (float) st.n_tokens * std::max(1, cparams.moe_experts / 4);
             const float max_cnt = (float) st.n_tokens * cparams.moe_experts;
@@ -902,6 +921,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         base["draft_n_accepted"] = n_draft_accepted;
     }
 
+    base["moe_expansion_mode"] = agrilla::agrilla_moe_ext_mode_string();
     const double agrilla_ept = agrilla::agrilla_moe_ext_current_ept();
     if (agrilla_ept > 0.0) {
         base["moe_experts_per_token"] = agrilla_ept;
@@ -915,6 +935,58 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     base["params_per_token_billions"] = std::round(params_per_token * 100.0) / 100.0;  // 2 decimal places
     }]==])
     agrilla_edit(srvcommon "srvcommon/to-json" "${sc_anchor}" "${sc_repl}")
+
+    # per-request MoE expansion override: parse the moe_* body fields of
+    # /v1/chat/completions and install the process-wide override (applied by
+    # the context at the next decode)
+    set(sc_anchor [==[    inputs.force_pure_content = opt.force_pure_content;]==])
+    set(sc_repl   [==[    // AgrillaMoE: per-request MoE expansion override ("moe_*" fields)
+    {
+        agrilla::agrilla_moe_request moe_req;
+        auto moe_flag = [&](const char * key) {
+            return body.contains(key) && body.at(key).is_boolean() && body.at(key).get<bool>();
+        };
+        if (moe_flag("moe_reset"))        { moe_req.reset   = true; moe_req.present = true; }
+        if (moe_flag("moe_no_expansion")) { moe_req.off     = true; moe_req.present = true; }
+        if (body.contains("moe_experts") && body.at("moe_experts").is_number()) {
+            moe_req.experts = body.at("moe_experts").get<int>();
+            moe_req.present = true;
+        }
+        if (body.contains("moe_expert_threshold") && body.at("moe_expert_threshold").is_number()) {
+            moe_req.threshold = body.at("moe_expert_threshold").get<float>();
+            moe_req.present = true;
+        }
+        if (body.contains("moe_expert_layer_start") && body.at("moe_expert_layer_start").is_number()) {
+            moe_req.layer_start = body.at("moe_expert_layer_start").get<int>();
+            moe_req.present = true;
+        }
+        if (body.contains("moe_expert_layer_end") && body.at("moe_expert_layer_end").is_number()) {
+            moe_req.layer_end = body.at("moe_expert_layer_end").get<int>();
+            moe_req.present = true;
+        }
+        if (body.contains("moe_liquid") && body.at("moe_liquid").is_boolean()) {
+            moe_req.liquid  = body.at("moe_liquid").get<bool>() ? 1 : 0;
+            moe_req.present = true;
+        }
+        if (body.contains("moe_liquid_rules") && body.at("moe_liquid_rules").is_string()) {
+            moe_req.liquid_rules = body.at("moe_liquid_rules").get<std::string>();
+            moe_req.present = true;
+        }
+        if (body.contains("moe_liquid_index") && body.at("moe_liquid_index").is_string()) {
+            moe_req.liquid_index = body.at("moe_liquid_index").get<std::string>();
+            moe_req.present = true;
+        }
+        if (body.contains("moe_attn_filter") && body.at("moe_attn_filter").is_string()) {
+            moe_req.attn_filter = body.at("moe_attn_filter").get<std::string>();
+            moe_req.present = true;
+        }
+        if (moe_req.present) {
+            agrilla::agrilla_moe_ext_set_request(moe_req);
+        }
+    }
+
+    inputs.force_pure_content = opt.force_pure_content;]==])
+    agrilla_edit(srvcommon "srvcommon/request-override" "${sc_anchor}" "${sc_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/tools/server/server-common.cpp" "${srvcommon}")
 

@@ -89,9 +89,50 @@ struct agrilla_loop_config {
     float decay_end   = 0.0f;   // 0 = repetitions at full weight; else linear 0.99..D
 };
 
-// parsed once from the environment (LLAMA_MOE_LIQUID*, LLAMA_MOE_LOOP*)
+// startup configuration, parsed once from the environment (LLAMA_MOE_LIQUID*,
+// LLAMA_MOE_LOOP*); a per-request override (see below) swaps the active copy
 const agrilla_liquid_config & agrilla_moe_liquid_cfg();
 const agrilla_loop_config   & agrilla_moe_loop_cfg();
+
+// ------------------------------------------------ per-request override (API)
+//
+// The server can switch the expansion configuration per request with the
+// "moe_*" body fields of /v1/chat/completions (see the fork edit in
+// server-common.cpp). The override is process-wide: the request installs it
+// and llama_context::decode applies it to the cparams / liquid config before
+// the next graph build. With concurrent slots the last installed override
+// wins (the fields are meant for interactive single-client use).
+
+struct agrilla_moe_request {
+    bool   present = false;   // any moe_* field seen in the request body
+    bool   reset   = false;   // true -> revert everything to the startup config
+    bool   off     = false;   // true -> expansion off entirely (stock top-K)
+    int    experts        = -1;    // static budget N (>= 2; also the liquid mask floor)
+    float  threshold      = -1.0f; // static keep threshold (< 0 = keep startup)
+    int    layer_start    = -1;    // static layer range, absolute 0-based index
+    int    layer_end      = -1;
+    int    liquid         = -1;    // 1 = liquid mode, 0 = static mode, -1 = keep/decide
+    std::string liquid_rules;      // "S-E:T0:Tn:topE,..." ("" = keep startup bands)
+    std::string liquid_index;      // tail_rel | tail | entropy | kept_entropy | eff
+    std::string attn_filter;       // all | full | linear ("" = keep startup filter)
+};
+
+// install the request override; thread-safe, returns the new version
+uint64_t agrilla_moe_ext_set_request(const agrilla_moe_request & req);
+
+// startup values of the static expansion and of the attention filter, noted
+// by the fork at context init (used by moe_reset)
+void agrilla_moe_ext_note_startup_static(int32_t experts, float threshold,
+        int32_t layer_start, int32_t layer_end);
+
+// called at the top of llama_context::decode (fork edit): when a new override
+// is pending, resolve it against the model (layer clamps, mask budget), swap
+// the liquid config / attention filter and rewrite the cparams fields in place
+uint64_t agrilla_moe_ext_apply_request(int n_layer,
+        int32_t & experts, float & threshold, int32_t & layer_start, int32_t & layer_end);
+
+// current expansion mode for the timings payload: "off", "static" or "liquid"
+const char * agrilla_moe_ext_mode_string();
 
 // ------------------------------------------------------------ liquid: bands
 

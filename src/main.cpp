@@ -939,8 +939,9 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
     const bool f_liquid_idx  = have_flag(argc, argv, {"--moe-liquid-index"});
     const bool f_loop        = have_flag(argc, argv, {"--moe-loop"});
     const bool f_attn_filter = have_flag(argc, argv, {"--moe-attn-filter"});
+    const bool f_no_prefill  = have_flag(argc, argv, {"--moe-no-prefill"});
     const bool any_liquid    = f_liquid || f_liquid_file || f_liquid_idx;
-    if (!any_liquid && !f_loop && !f_attn_filter) {
+    if (!any_liquid && !f_loop && !f_attn_filter && !f_no_prefill) {
         return true;
     }
 
@@ -987,6 +988,14 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
         }
         put_env("LLAMA_MOE_ATTN_FILTER", fv);
         const std::string add = "filtro attention: layer " + fv + " only";
+        summary = summary.empty() ? add : summary + " + " + add;
+    }
+
+    // --moe-no-prefill: espansione in pausa durante il prefill (solo prompt);
+    // l'espansione si applica alla sola generazione
+    if (f_no_prefill) {
+        put_env("LLAMA_MOE_NO_PREFILL", "1");
+        const std::string add = "prefill senza espansione (routing nativo top-K sul prompt)";
         summary = summary.empty() ? add : summary + " + " + add;
     }
 

@@ -115,6 +115,7 @@ struct agrilla_moe_request {
     std::string liquid_rules;      // "S-E:T0:Tn:topE,..." ("" = keep startup bands)
     std::string liquid_index;      // tail_rel | tail | entropy | kept_entropy | eff
     std::string attn_filter;       // all | full | linear ("" = keep startup filter)
+    int    no_prefill     = -1;    // 1 = pause expansion during prefill, 0 = on, -1 keep
 };
 
 // install the request override; thread-safe, returns the new version
@@ -133,6 +134,25 @@ uint64_t agrilla_moe_ext_apply_request(int n_layer,
 
 // current expansion mode for the timings payload: "off", "static" or "liquid"
 const char * agrilla_moe_ext_mode_string();
+
+// ------------------------------------------------ prefill pause (--moe-no-prefill)
+//
+// When enabled (env LLAMA_MOE_NO_PREFILL, or the per-request moe_no_prefill
+// field) the expansion pauses while a decode batch processes only prompt
+// tokens: the prefill runs with the native top-K routing and the expansion
+// applies to generation only. The phase note comes from the patched server
+// (batch made only of prompt-processing slots); batches it cannot classify
+// fall back to generation.
+
+// phase note for the current decode: true = prompt-only batch (prefill)
+void agrilla_moe_ext_note_prefill(bool prefill);
+
+// effective option: env LLAMA_MOE_NO_PREFILL or the per-request override
+void agrilla_moe_ext_set_no_prefill(int state);   // -1 keep, 0 off, 1 on
+bool agrilla_moe_ext_no_prefill();
+
+// true when the expansion has to pause for the decode in progress
+bool agrilla_moe_expansion_paused();
 
 // ------------------------------------------------------------ liquid: bands
 

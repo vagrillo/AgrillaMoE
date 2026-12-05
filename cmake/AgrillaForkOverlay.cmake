@@ -199,6 +199,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     const bool moe_expand =
         !cparams.warmup &&
         !agrilla::agrilla_moe_loop_in_pass() &&
+        !agrilla::agrilla_moe_expansion_paused() &&
         (agrilla_moe_static || agrilla_liquid != nullptr) &&
         agrilla::agrilla_moe_expansion_layer_ok(il) &&
         (agrilla_liquid != nullptr || (agrilla_moe_static && il >= cparams.moe_layer_start && il <= cparams.moe_layer_end)) &&
@@ -993,7 +994,62 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     inputs.force_pure_content = opt.force_pure_content;]==])
     agrilla_edit(srvcommon "srvcommon/request-override" "${sc_anchor}" "${sc_repl}")
 
+    # per-request prefill pause: "moe_no_prefill": true|false
+    set(sc_anchor [==[        if (moe_req.present) {
+            agrilla::agrilla_moe_ext_set_request(moe_req);
+        }
+    }]==])
+    set(sc_repl   [==[        if (body.contains("moe_no_prefill") && body.at("moe_no_prefill").is_boolean()) {
+            moe_req.no_prefill = body.at("moe_no_prefill").get<bool>() ? 1 : 0;
+            moe_req.present    = true;
+        }
+        if (moe_req.present) {
+            agrilla::agrilla_moe_ext_set_request(moe_req);
+        }
+    }]==])
+    agrilla_edit(srvcommon "srvcommon/no-prefill" "${sc_anchor}" "${sc_repl}")
+
     agrilla_write_if_changed("${overlay_dir}/tools/server/server-common.cpp" "${srvcommon}")
+
+    # ---- 13) tools/server/server-context.cpp — per-decode prefill phase note
+    file(READ "${fork_dir}/tools/server/server-context.cpp" srvctx)
+
+    set(scx_anchor [==[#include "server-context.h"]==])
+    set(scx_repl   [==[#include "server-context.h"
+#include "agrilla-moe-ext.h"]==])
+    agrilla_edit(srvctx "srvctx/include" "${scx_anchor}" "${scx_repl}")
+
+    set(scx_anchor [==[        llama_batch batch_view;
+        int32_t off_next = 0;
+        int32_t n_batch = llama_n_batch(ctx_tgt);]==])
+    set(scx_repl   [==[        // AgrillaMoE: per-decode prefill phase note (--moe-no-prefill pauses the
+        // expansion while the batch processes only prompt tokens). a batch with
+        // only prompt-processing slots is prefill; any generating slot makes it
+        // a generation batch. STARTED slots count as prompt: their tokens are
+        // added in this same update_slots pass.
+        {
+            int agrilla_prompt_slots = 0;
+            int agrilla_gen_slots    = 0;
+            for (auto & agrilla_slot : slots) {
+                if (!agrilla_slot.is_processing()) {
+                    continue;
+                }
+                if (agrilla_slot.state == SLOT_STATE_PROCESSING_PROMPT ||
+                    agrilla_slot.state == SLOT_STATE_STARTED) {
+                    agrilla_prompt_slots++;
+                } else {
+                    agrilla_gen_slots++;
+                }
+            }
+            agrilla::agrilla_moe_ext_note_prefill(agrilla_prompt_slots > 0 && agrilla_gen_slots == 0);
+        }
+
+        llama_batch batch_view;
+        int32_t off_next = 0;
+        int32_t n_batch = llama_n_batch(ctx_tgt);]==])
+    agrilla_edit(srvctx "srvctx/prefill-note" "${scx_anchor}" "${scx_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/tools/server/server-context.cpp" "${srvctx}")
 
     set(${out_var} "${overlay_dir}" PARENT_SCOPE)
 endfunction()

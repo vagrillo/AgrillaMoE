@@ -461,6 +461,10 @@ uint64_t agrilla_moe_ext_apply_request(int n_layer,
         }
     }
 
+    if (r.reset || r.no_prefill >= 0) {
+        agrilla_moe_ext_set_no_prefill(r.reset ? -1 : r.no_prefill);
+    }
+
     t_req_applied.store(v, std::memory_order_release);
     return v;
 }
@@ -472,6 +476,38 @@ const char * agrilla_moe_ext_mode_string() {
         return "liquid";
     }
     return t_last_experts.load(std::memory_order_relaxed) > 0 ? "static" : "off";
+}
+
+// --------------------------------------------------- prefill pause
+
+namespace {
+std::atomic<uint32_t> t_prefill_phase{0};    // 0 unknown, 1 prefill, 2 generation
+std::atomic<int32_t>  t_no_prefill_env{0};   // env LLAMA_MOE_NO_PREFILL
+std::atomic<int32_t>  t_no_prefill_req{-1};  // per-request: -1 keep, 0 off, 1 on
+}
+
+void agrilla_moe_ext_note_prefill(bool prefill) {
+    t_prefill_phase.store(prefill ? 1 : 2, std::memory_order_release);
+}
+
+void agrilla_moe_ext_set_no_prefill(int state) {
+    t_no_prefill_req.store(state, std::memory_order_relaxed);
+}
+
+bool agrilla_moe_ext_no_prefill() {
+    const int req = t_no_prefill_req.load(std::memory_order_relaxed);
+    if (req >= 0) {
+        return req == 1;
+    }
+    return t_no_prefill_env.load(std::memory_order_relaxed) != 0;
+}
+
+bool agrilla_moe_expansion_paused() {
+    if (!agrilla_moe_ext_no_prefill()) {
+        return false;
+    }
+    // unknown phase (plain llama-cli, no server note): treat as generation
+    return t_prefill_phase.load(std::memory_order_acquire) == 1;
 }
 
 const agrilla_loop_config & agrilla_moe_loop_cfg() {
@@ -530,6 +566,9 @@ const agrilla_liquid_band * agrilla_moe_liquid_band_for(int il, int64_t k_native
     const agrilla_liquid_config & c = agrilla_moe_liquid_cfg();
     if (!c.enabled || k_native < 1 || !agrilla_moe_expansion_layer_ok(il)) {
         return nullptr;
+    }
+    if (agrilla_moe_expansion_paused()) {
+        return nullptr;   // prefill pause: native routing for this decode
     }
     const agrilla_liquid_band * hit = nullptr;
     for (const auto & b : c.bands) {
@@ -800,6 +839,9 @@ bool agrilla_moe_loop_enter(
     if (t_agrilla_loop_depth > 0 || !agrilla_moe_loop_layer(il)) {
         return false;
     }
+    if (agrilla_moe_expansion_paused()) {
+        return false;   // prefill pause: no looping for this decode
+    }
     if (warmup || !cur) {
         return false;
     }
@@ -1013,6 +1055,10 @@ int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
     int stats = -1;
 
     g_agrilla_k_native = k_native;
+    if (const char * env = getenv("LLAMA_MOE_NO_PREFILL")) {
+        const bool on = *env && !agrilla_eqi(env, "0") && !agrilla_eqi(env, "false") && !agrilla_eqi(env, "off");
+        t_no_prefill_env.store(on ? 1 : 0, std::memory_order_relaxed);
+    }
 
     // attention-type filter (--moe-attn-filter): take the per-layer flags of the
     // fork hparams (hybrid architectures only; nullptr = not available/inert).

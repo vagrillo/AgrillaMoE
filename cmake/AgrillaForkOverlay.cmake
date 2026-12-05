@@ -506,6 +506,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     for (int il = n_layer; il < n_layer_all; ++il) {
         const int f = TENSOR_NOT_REQUIRED | TENSOR_SKIP_IF_VIRTUAL;
         const int64_t n_ff_exp_il = hparams.n_ff_exp_arr.empty() ? (n_ff / n_expert_used) : hparams.n_ff_exp_arr[il];
+        const int64_t n_ff_shexp_il = hparams.n_ff_shexp ? hparams.n_ff_shexp : n_ff;
         create_tensor(tn(LLM_TENSOR_ATTN_Q,   "weight", il), { n_embd, n_embd_head_k * n_head * 2 }, f);
         create_tensor(tn(LLM_TENSOR_ATTN_K,   "weight", il), { n_embd, n_embd_k_gqa }, f);
         create_tensor(tn(LLM_TENSOR_ATTN_V,   "weight", il), { n_embd, n_embd_v_gqa }, f);
@@ -521,9 +522,9 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         create_tensor(tn(LLM_TENSOR_FFN_GATE_EXPS,     "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
         create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,       "weight", il), { n_ff_exp_il, n_embd, n_expert }, f);
         create_tensor(tn(LLM_TENSOR_FFN_GATE_INP_SHEXP, "weight", il), { n_embd }, f);
-        create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP,     "weight", il), { n_embd, n_ff_shexp }, f);
-        create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,       "weight", il), { n_embd, n_ff_shexp }, f);
-        create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP,     "weight", il), { n_ff_shexp, n_embd }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_GATE_SHEXP,     "weight", il), { n_embd, n_ff_shexp_il }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,       "weight", il), { n_embd, n_ff_shexp_il }, f);
+        create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP,     "weight", il), { n_ff_shexp_il, n_embd }, f);
         create_tensor(tn(LLM_TENSOR_HC_ATTN_NORM, "weight", il), { n_embd, hc }, f | TENSOR_ALLOW_RESHAPE);
         create_tensor(tn(LLM_TENSOR_HC_ATTN_UP,   "weight", il), { hc_lr, hc_dim }, f);
         create_tensor(tn(LLM_TENSOR_HC_ATTN_DOWN_INJECT, "weight", il), { hc_dim, hc_lr + hc }, f);

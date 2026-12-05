@@ -13,6 +13,8 @@
 #   llama-context.cpp include; setup/banner/stats interval; loop turns readback;
 #                    MSVC portability of the moe-bracket allocation (a fix of the fork);
 #                    experts/token bounds for liquid layers; graph node reserve
+#   llama-vocab.cpp  "qwen4" pre-tokenizer = QWEN35 regexes + ignore_merges
+#                    (ggml-org PR #33626; a fix of the fork)
 
 function(agrilla_edit content_var label anchor replacement)
     set(content "${${content_var}}")
@@ -58,13 +60,13 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         execute_process(
             COMMAND git -C "${fork_dir}" ls-files --cached -- .
                     ":(exclude)src/llama-graph.cpp" ":(exclude)src/llama-context.cpp"
+                    ":(exclude)src/llama-vocab.cpp"
             OUTPUT_VARIABLE agrilla_files
             ERROR_VARIABLE  agrilla_git_err
             RESULT_VARIABLE agrilla_git_rc
             OUTPUT_STRIP_TRAILING_WHITESPACE)
         if (agrilla_git_rc EQUAL 0 AND NOT agrilla_files STREQUAL "")
-            file(WRITE "${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt" "${agrilla_files}\n")
-            execute_process(
+            file(WRITE "${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt" "${agrilla_files}\n")            execute_process(
                 COMMAND tar -cf - -C "${fork_dir}" "--files-from=${CMAKE_BINARY_DIR}/.agrilla-overlay-files.txt"
                 COMMAND tar -xf - -C "${overlay_dir}"
                 RESULT_VARIABLE agrilla_tar_rc
@@ -92,7 +94,8 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
                 agrilla_f MATCHES "(^|/)build[^/]*/" OR
                 agrilla_f MATCHES "\\.gguf$" OR
                 agrilla_f MATCHES "^src/llama-graph\\.cpp$" OR
-                agrilla_f MATCHES "^src/llama-context\\.cpp$")
+                agrilla_f MATCHES "^src/llama-context\\.cpp$" OR
+                agrilla_f MATCHES "^src/llama-vocab\\.cpp$")
                 continue()
             endif()
             string(APPEND agrilla_files "${agrilla_f}\n")
@@ -302,6 +305,31 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     agrilla_edit(context "portability/bracket-aligned-alloc" "${cx_anchor}" "${cx_repl}")
 
     agrilla_write_if_changed("${overlay_dir}/src/llama-context.cpp" "${context}")
+
+    # ---- 4) src/llama-vocab.cpp
+    # Qwen4 pre-tokenizer (ggml-org PR #33626): "qwen4" = the QWEN35 regex set with
+    # ignore_merges enabled. Without it the Qwen4 GGUFs (tokenizer.ggml.pre = "qwen4")
+    # fail to load ("unknown pre-tokenizer type"). To be carried into the fork.
+    file(READ "${fork_dir}/src/llama-vocab.cpp" vocab)
+
+    set(vc_anchor [==[            } else if (
+                    tokenizer_pre == "qwen35") {
+                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+                clean_spaces = false;
+            } else if (]==])
+    set(vc_repl   [==[            } else if (
+                    tokenizer_pre == "qwen35") {
+                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+                clean_spaces = false;
+            } else if (
+                    tokenizer_pre == "qwen4") {
+                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+                ignore_merges = true;
+                clean_spaces = false;
+            } else if (]==])
+    agrilla_edit(vocab "vocab/qwen4-pre" "${vc_anchor}" "${vc_repl}")
+
+    agrilla_write_if_changed("${overlay_dir}/src/llama-vocab.cpp" "${vocab}")
 
     set(${out_var} "${overlay_dir}" PARENT_SCOPE)
 endfunction()

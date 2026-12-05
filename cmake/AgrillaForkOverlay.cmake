@@ -542,6 +542,11 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     // flat [ple_head_dim, n_rows] gather target]==])
     agrilla_edit(q4exp "q4exp/nextn-consume" "${q4_anchor}" "${q4_repl}")
 
+    set(q4_anchor [==[    ggml_tensor * z_2d = ggml_reshape_4d(ctx0, z, head_v_dim, num_v_heads, n_seq_tokens, n_seqs);]==])
+    set(q4_repl   [==[    ggml_tensor * z_2d = ggml_view_4d(ctx0, z, head_v_dim, num_v_heads, n_seq_tokens, n_seqs,
+            ggml_row_size(z->type, head_v_dim), z->nb[1], z->nb[1] * n_seq_tokens, 0);]==])
+    agrilla_edit(q4exp "q4exp/z-2d-view" "${q4_anchor}" "${q4_repl}")
+
     set(q4_anchor [==[        ggml_tensor * cur = build_hc_mix(res_hc,
                 model.layers[il].hc_attn_norm,
                 model.layers[il].hc_attn_down,

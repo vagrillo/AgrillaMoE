@@ -119,6 +119,47 @@ attention type:
 # linear|full|all (default all); non-hybrid models reject full/linear
 ```
 
+### Per-request MoE parameters (API / web UI)
+
+Every `/v1/chat/completions` call can switch the expansion configuration at
+runtime with the `moe_*` body fields (process-wide override, applied before
+the next decode):
+
+```json
+{
+  "moe_experts": 24, "moe_expert_threshold": 0.8,
+  "moe_expert_layer_start": 0, "moe_expert_layer_end": 39,
+  "moe_liquid": true,
+  "moe_liquid_rules": "0-39:0.8:0.7:30",
+  "moe_liquid_index": "tail_rel",
+  "moe_attn_filter": "full",
+  "moe_no_expansion": true,
+  "moe_no_prefill": true,
+  "moe_reset": true
+}
+```
+
+- `moe_experts` (+ optional threshold / layer range) switches to **static**
+- `moe_liquid` (+ optional rules/index) switches to **liquid**
+- `moe_no_expansion` disables the expansion entirely (stock top-8)
+- `moe_no_prefill` **pauses the expansion during prefill**: the prompt is
+  processed with the native top-K routing and the expansion applies to
+  generation only (faster prompt eval; also available as the `--moe-no-prefill`
+  CLI flag / `LLAMA_MOE_NO_PREFILL` env)
+- `moe_reset` reverts to the startup configuration
+- fields are sticky: a request without `moe_*` fields keeps the previous
+  override; `moe_reset` clears it
+
+Every completion response reports the active state in `timings`:
+`moe_expansion_mode` (`off`/`static`/`liquid`), `moe_experts_per_token` and
+`params_per_token_billions` (base 3.0B + the extra kept experts of the
+expanded layers at their real routed-expert weight, ~3.1M/expert/layer).
+
+The latest web UI (built in `tools/ui`) exposes the same controls in the
+**Turbo MoE** menu (⚡): mode presets (Default/Static/Liquid/Off) and a
+Customize dialog with experts, threshold, layer range, attention filter,
+liquid rules/index and the prefill switch.
+
 ### Reasoning level
 
 The server parses the per-request OpenAI-style `reasoning_effort` field

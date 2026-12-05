@@ -260,8 +260,9 @@ static void prefetch_model_loop(const std::string & path) {
 // ("moe expert expansion: model is not MoE"). Host little-endian (x86/ARM LE).
 static bool gguf_probe_moe(const std::string & path, int64_t & expert_count,
                            int64_t & expert_used, int64_t & block_count,
-                           std::string & arch_out) {
+                           std::string & arch_out, int64_t & nextn_layers, bool & hybrid_attn) {
     expert_count = 0; expert_used = 0; block_count = 0; arch_out.clear();
+    nextn_layers = 0; hybrid_attn = false;
     FILE * f = fopen(path.c_str(), "rb");
     if (!f) return false;
     bool ok = false;
@@ -329,12 +330,22 @@ static bool gguf_probe_moe(const std::string & path, int64_t & expert_count,
             bool want_used    = !want_arch && (ends(".expert_count_used") || ends(".expert_used_count"));
             bool want_count   = !want_arch && !want_used && ends(".expert_count");
             bool want_blocks  = !want_arch && !want_used && !want_count && ends(".block_count");
+            bool want_nextn   = !want_arch && !want_used && !want_count && !want_blocks && ends(".nextn_predict_layers");
+            // architetture ibride (linear + full attention): full_attention_interval
+            // (regola d'intervallo, es. Qwen4/Qwen3.6) o attention.rec_layers esplicito
+            bool want_hybrid  = !want_arch && !want_used && !want_count && !want_blocks && !want_nextn &&
+                                (ends(".full_attention_interval") || ends(".attention.rec_layers"));
             if (want_arch) {
                 if (vt == 8) { if (!rd_str(arch_out)) break; }
                 else if (!skip_value((int) vt)) break;
                 continue;
             }
-            if (want_used || want_count || want_blocks) {
+            if (want_hybrid) {
+                hybrid_attn = true;
+                if (!skip_value((int) vt)) break;
+                continue;
+            }
+            if (want_used || want_count || want_blocks || want_nextn) {
                 if (vt == 9) {
                     // array per-layer (modelli eterogenei): tiene il MAX
                     uint32_t et; uint64_t n;
@@ -350,6 +361,7 @@ static bool gguf_probe_moe(const std::string & path, int64_t & expert_count,
                     if (bad) break;
                     if (want_used)  expert_used  = mx;
                     else if (want_count) expert_count = mx;
+                    else if (want_nextn) nextn_layers = mx;
                     else                 block_count  = mx;
                     continue;
                 }
@@ -359,6 +371,7 @@ static bool gguf_probe_moe(const std::string & path, int64_t & expert_count,
                 if (r == -1) { if (!skip_value((int) vt)) break; continue; }
                 if      (want_used)   expert_used  = v;
                 else if (want_count)  expert_count = v;
+                else if (want_nextn)  nextn_layers = v;
                 else                  block_count  = v;
             } else if (!skip_value((int) vt)) {
                 break;
@@ -925,8 +938,9 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
     const bool f_liquid_file = have_flag(argc, argv, {"--moe-liquid-rules"});
     const bool f_liquid_idx  = have_flag(argc, argv, {"--moe-liquid-index"});
     const bool f_loop        = have_flag(argc, argv, {"--moe-loop"});
+    const bool f_attn_filter = have_flag(argc, argv, {"--moe-attn-filter"});
     const bool any_liquid    = f_liquid || f_liquid_file || f_liquid_idx;
-    if (!any_liquid && !f_loop) {
+    if (!any_liquid && !f_loop && !f_attn_filter) {
         return true;
     }
 
@@ -944,13 +958,36 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
     }
 
     // both features need the model geometry
-    int64_t ec = 0, eu = 0, bc = 0;
+    int64_t ec = 0, eu = 0, bc = 0, nextn = 0;
+    bool hybrid = false;
     std::string garch;
-    if (model_path.empty() || !gguf_probe_moe(model_path, ec, eu, bc, garch) || ec <= 0 || eu <= 0 || bc <= 0) {
-        printf("[AgrillaMoE] ERRORE: --moe-liquid / --moe-loop richiedono un modello MoE\n"
+    if (model_path.empty() || !gguf_probe_moe(model_path, ec, eu, bc, garch, nextn, hybrid) || ec <= 0 || eu <= 0 || bc <= 0) {
+        printf("[AgrillaMoE] ERRORE: --moe-liquid / --moe-loop / --moe-attn-filter richiedono un modello MoE\n"
                "                     (metadati expert_count / expert_count_used / block_count assenti in '%s')\n",
                model_path.c_str());
         return false;
+    }
+    // layer decoder effettivi: i blocchi nextn/MTP (es. il blk.40 di Qwen4-35B-A3B)
+    // non entrano nel grafo decoder, quindi bande e range si validano contro bc-nextn
+    const int64_t bc_eff = std::max<int64_t>(1, bc - nextn);
+
+    // --moe-attn-filter: restringe l'espansione (statica, liquid e looping) ai soli
+    // layer con attention full o linear; richiede un modello ibrido
+    if (f_attn_filter) {
+        const std::string fv = agrilla::to_lower(agrilla::trim(get_flag_value(argc, argv, {"--moe-attn-filter"}, "")));
+        if (fv != "full" && fv != "linear" && fv != "all") {
+            printf("[AgrillaMoE] ERRORE: --moe-attn-filter deve essere full, linear o all (trovato '%s')\n", fv.c_str());
+            return false;
+        }
+        if (fv != "all" && !hybrid) {
+            printf("[AgrillaMoE] ERRORE: --moe-attn-filter %s richiede un modello ibrido con layer di attention\n"
+                   "                     linear e full (arch '%s' non lo espone: nessun metadato full_attention_interval/rec_layers)\n",
+                   fv.c_str(), garch.c_str());
+            return false;
+        }
+        put_env("LLAMA_MOE_ATTN_FILTER", fv);
+        const std::string add = "filtro attention: layer " + fv + " only";
+        summary = summary.empty() ? add : summary + " + " + add;
     }
 
     // knobs shared with the static expansion
@@ -969,7 +1006,8 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
                 return false;
             }
         } else {
-            // the static rules of the experiment notes (Qwen3.6-35B-A3B: 40 layers, top-8 of 256)
+            // regole di partenza delle note (Qwen3.6 / Qwen4 35B-A3B: 40 layer decoder,
+            // top-8 di 256 esperti, ibridi 30 linear + 10 full attention ogni 4 layer)
             bands = { { 2, 13, 0.80f, 0.70f, 10 }, { 14, 27, 0.60f, 0.60f, 12 }, { 28, 39, 0.50f, 0.50f, 20 } };
         }
         if (f_liquid_idx) {
@@ -980,9 +1018,9 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
             }
         }
         std::string err;
-        if (!validate_liquid_bands(bands, bc, eu, ec, err)) {
+        if (!validate_liquid_bands(bands, bc_eff, eu, ec, err)) {
             printf("[AgrillaMoE] ERRORE: regole liquid non valide per questo modello (%lld layer, top-%lld di %lld esperti): %s\n",
-                   (long long) bc, (long long) eu, (long long) ec, err.c_str());
+                   (long long) bc_eff, (long long) eu, (long long) ec, err.c_str());
             return false;
         }
         if (have_flag(argc, argv, {"--moe-expert-layer-start", "--moe-expert-layer-end"})) {
@@ -1007,6 +1045,18 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
     }
 
     if (f_loop) {
+        // layer looping in standby (2026-12): sul reasoning multi-step difficile
+        // (sweep HMMT 30x2, budget 16k) le soglie non calibrate collassano
+        // l'accuratezza a 13-17% contro l'80% dello stock, con 10-12/30 risposte
+        // cap-troncate e +33% token. Parcheggiato finché non arrivano soglie
+        // calibrate o un cap ai turni; AGRILLA_ALLOW_LOOP=1 riattiva per esperimenti.
+        if (!agrilla::env_flag_on("AGRILLA_ALLOW_LOOP")) {
+            printf("[AgrillaMoE] ERRORE: --moe-loop e' in standby: sui reasoning difficili (HMMT, 30 problemi x 2 config)\n"
+                   "                     le soglie non calibrate collassano l'accuratezza a 13-17%% (stock: 80%%), con\n"
+                   "                     10-12/30 risposte troncate e +33%% token. Riattiva con AGRILLA_ALLOW_LOOP=1\n"
+                   "                     (solo per esperimenti di calibrazione).\n");
+            return false;
+        }
         const std::string n_s = get_flag_value(argc, argv, {"--moe-loop"}, "");
         const int n = atoi(n_s.c_str());
         if (n < 1 || n > 32) {
@@ -1020,9 +1070,9 @@ static bool setup_moe_ext(int argc, char ** argv, const std::string & model_path
             return false;
         }
         for (const auto & r : ranges) {
-            if (r.first >= (int) bc || (r.second >= 0 && r.second >= (int) bc)) {
+            if (r.first >= (int) bc_eff || (r.second >= 0 && r.second >= (int) bc_eff)) {
                 printf("[AgrillaMoE] ERRORE: --moe-loop-layers '%s' oltre l'ultimo layer del modello (%lld)\n",
-                       layers.c_str(), (long long) (bc - 1));
+                       layers.c_str(), (long long) (bc_eff - 1));
                 return false;
             }
         }
@@ -1144,6 +1194,10 @@ int main(int argc, char ** argv) {
             if (t != "--moe-liquid" && t.find('=') == std::string::npos) { ++i; }   // salta anche il valore
             continue;
         }
+        if (t == "--moe-attn-filter" || t.rfind("--moe-attn-filter=", 0) == 0) {
+            if (t == "--moe-attn-filter") { ++i; }   // salta anche il valore
+            continue;
+        }
         clean.push_back(t);
     }
 
@@ -1222,9 +1276,12 @@ int main(int argc, char ** argv) {
             "--moe-expert-renorm", "--moe-expert-layer-start", "--moe-expert-layer-end",
             "--moe-liquid", "--moe-liquid-rules", "--moe-liquid-index",
             "--moe-loop", "--moe-loop-layers", "--moe-loop-index", "--moe-loop-threshold", "--moe-loop-threshold-next"})) {
-        int64_t ec = 0, eu = 0, bc = 0;
+        int64_t ec = 0, eu = 0, bc = 0, nextn = 0;
+        bool hybrid = false;
         std::string garch;
-        bool readable = !mp.empty() && gguf_probe_moe(mp, ec, eu, bc, garch);
+        bool readable = !mp.empty() && gguf_probe_moe(mp, ec, eu, bc, garch, nextn, hybrid);
+        // layer decoder effettivi (i blocchi nextn/MTP non entrano nel grafo decoder)
+        const int64_t bc_eff = readable ? std::max<int64_t>(1, bc - nextn) : 0;
         if (!readable) {
             printf("[AgrillaMoE] metadati GGUF non leggibili (%s): MoE-expansion non iniettata\n", mp.c_str());
             moe_summary = "non iniettata (GGUF non leggibile)";
@@ -1246,7 +1303,7 @@ int main(int argc, char ** argv) {
                 clean.push_back(a);
             }
             moe_summary = "esperti 12, soglia 0.80, livelli 60-87 (Nemotron 3.5 Bolt: pool 496, top-9)";
-        } else if (bc == 40 && ec == 64 && eu == 4) {
+        } else if (bc_eff == 40 && ec == 64 && eu == 4) {
             // firma LFM2.5-24B-A2B: 40 livelli, 64 esperti, top-4 (prima della
             // firma Qwen3.6, che condivide bc=40 — l'e20 del 35B non e' calibrato
             // per un top-4 da 2B attivi: raddoppio conservativo 4->8, stessa
@@ -1258,7 +1315,21 @@ int main(int argc, char ** argv) {
                 clean.push_back(a);
             }
             moe_summary = "esperti 8, soglia 0.80, livelli 25-39 (LFM2.5-24B-A2B: 64 esperti, top-4)";
-        } else if (bc == 40) {
+        } else if (garch == "qwen4exp" || garch == "qwen4_moe") {
+            // Qwen4-35B-A3B (arch qwen4exp): 40 layer decoder (41 blocchi GGUF, il
+            // blk.40 e' il nextn/MTP), tutti MoE con 256 esperti top-8 e router
+            // softmax, ibrido 30 linear + 10 full attention ogni 4 layer.
+            // Stessa geometria di Qwen3.6-35B-A3B -> stesso profilo del benchmark;
+            // espansione statica e liquid valide anche solo sui layer full attention
+            // con --moe-attn-filter full
+            for (const char * a : {"--moe-experts", "20",
+                                   "--moe-expert-threshold", "0.8",
+                                   "--moe-expert-layer-start", "25",
+                                   "--moe-expert-layer-end", "39"}) {
+                clean.push_back(a);
+            }
+            moe_summary = "esperti 20, soglia 0.80, livelli 25-39 (Qwen4-35B-A3B: 256 esperti, top-8, ibrido 30 linear + 10 full)";
+        } else if (bc_eff == 40) {
             // firma di Qwen3.6-35B-A3B: 40 livelli -> profilo completo del benchmark
             for (const char * a : {"--moe-experts", "20",
                                    "--moe-expert-threshold", "0.8",
@@ -1273,7 +1344,7 @@ int main(int argc, char ** argv) {
                                    "--moe-expert-threshold", "0.8"}) {
                 clean.push_back(a);
             }
-            moe_summary = "esperti 20, soglia 0.80 (MoE a " + std::to_string(bc) +
+            moe_summary = "esperti 20, soglia 0.80 (MoE a " + std::to_string(bc_eff) +
                           " livelli: range 25-39 del 35B non applicato)";
         }
     }

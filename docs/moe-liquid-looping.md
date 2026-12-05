@@ -101,6 +101,13 @@ works with the liquid too (interval: `LLAMA_MOE_EXPERT_STATS_EVERY`, default
 
 ## Layer looping (`--moe-loop`)
 
+> **⚠️ Standby (2026-12).** On hard multi-step reasoning the uncalibrated thresholds
+> collapse accuracy: on the HMMT Feb 2025 30-problem A/B (16k reasoning budget) both
+> looped configs scored 13–17% vs 80% stock, with 10–12/30 cap-truncations and +33%
+> tokens (while being neutral-to-positive on MMLU-Pro/GPQA-style QA). The feature is
+> parked until calibrated thresholds or a turn cap land: `agrillamoe` rejects
+> `--moe-loop` unless `AGRILLA_ALLOW_LOOP=1` is set.
+
 In the chosen layers, instead of expanding the experts, the layer's **routed
 expert block** is re-executed up to N times:
 
@@ -153,11 +160,12 @@ full weight.
 
 | flag | effect |
 |---|---|
-| `--moe-liquid` | liquid expansion with default bands (Qwen3.6-35B-A3B) |
+| `--moe-liquid` | liquid expansion with default bands (Qwen3.6 / Qwen4 35B-A3B) |
 | `--moe-liquid-rules FILE` | bands and index from a JSON file (implies `--moe-liquid`) |
 | `--moe-liquid-index NAME` | perplexity index: `tail_rel` (default), `tail`, `entropy`, `kept_entropy`, `eff` |
 | `--moe-loop N` | layer looping: up to N repetitions of the expert block (1..32) |
 | `--moe-loop-layers S-E[,S-E…]` | layers to loop (0-based, inclusive; default all) |
+| `--moe-attn-filter full\|linear\|all` | expansion (static, liquid and looping) only on layers with that attention type; hybrid models only (e.g. Qwen4 35B-A3B: 10 full + 30 linear) |
 | `--moe-loop-index NAME` | perplexity index deciding the turns (default `tail_rel`) |
 | `--moe-loop-threshold T0` | repeat if perplexity > T0 on the first turn (default 0.5; `0` = always N turns) |
 | `--moe-loop-threshold-next T'` | threshold of the following turns (default = T0) |

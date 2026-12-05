@@ -30,6 +30,9 @@ fi
 
 BASE=(-m "$MODEL" -ngl "$NGL" --host 127.0.0.1 --port "$PORT" --no-browser -c 256 -np 1 --reasoning off -fa off)
 export LLAMA_MOE_EXPERT_STATS_EVERY=4     # a stats line every 4 decoded tokens
+# layer looping is standby-gated at CLI level (docs/moe-liquid-looping.md); these
+# e2e checks exercise the module directly, so the gate is lifted here
+export AGRILLA_ALLOW_LOOP=1
 
 # Completion request. The random-weights model now and then emits a token (or a
 # byte fragment) that the server's chat parser rejects with a 500, so the

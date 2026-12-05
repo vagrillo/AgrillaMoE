@@ -13,6 +13,9 @@
 //   LLAMA_MOE_LOOP_T0=T               repeat the layer while perplexity > T (first turn)
 //   LLAMA_MOE_LOOP_TNEXT=T            threshold of the following turns (default T0)
 //   LLAMA_MOE_LOOP_DECAY_END=D        repetitions at linear influence 0.99..D (default full weight)
+//   LLAMA_MOE_ATTN_FILTER=all|full|linear  restrict the expansion to the layers with
+//                                     full or linear (recurrent) attention; hybrid
+//                                     models only (e.g. Qwen4 35B-A3B: 10 full + 30 linear)
 
 #include "agrilla-moe-ext.h"
 #include "ggml-backend.h"
@@ -71,6 +74,71 @@ static bool agrilla_env_int(const char * name, int & out) {
     if (end == v) return false;
     out = (int) r;
     return true;
+}
+
+// --------------------------------------------------- attention-type filter
+//
+// --moe-attn-filter full|linear|all (env LLAMA_MOE_ATTN_FILTER): hybrid models
+// only (Qwen4/Qwen3.6/Qwen3-Next style: most layers carry linear attention, a
+// periodic subset keeps full attention). The per-layer flags come from the fork
+// hparams (is_recr_impl) through agrilla_moe_ext_setup(); when the architecture
+// carries no such info the filter stays inert.
+
+enum agrilla_attn_filter { AGRILLA_ATTN_ALL = 0, AGRILLA_ATTN_FULL, AGRILLA_ATTN_LINEAR };
+
+namespace {
+
+struct agrilla_attn_filter_state {
+    int                      mode  = AGRILLA_ATTN_ALL;
+    std::vector<uint8_t>     recr;      // 1 = linear-attention layer, 0 = full attention
+    bool                     valid = false;   // a non-all mode was requested
+    mutable bool             warned_missing = false;   // warn-once from the const accessor
+};
+
+agrilla_attn_filter_state & agrilla_attn_filter_state_mutable() {
+    static agrilla_attn_filter_state s = [] {
+        agrilla_attn_filter_state s;
+        const char * v = getenv("LLAMA_MOE_ATTN_FILTER");
+        if (!v || !*v || agrilla_eqi(v, "all")) {
+            return s;
+        }
+        if (agrilla_eqi(v, "full")) {
+            s.mode = AGRILLA_ATTN_FULL;
+        } else if (agrilla_eqi(v, "linear")) {
+            s.mode = AGRILLA_ATTN_LINEAR;
+        } else {
+            fprintf(stderr, "moe: attention filter: invalid LLAMA_MOE_ATTN_FILTER '%s' (expected all, full or linear) -> all\n", v);
+            return s;
+        }
+        s.valid = true;   // mode requested; the flags arrive at setup time
+        return s;
+    }();
+    return s;
+}
+
+} // namespace
+
+const agrilla_attn_filter_state & agrilla_attn_filter_cfg() {
+    return agrilla_attn_filter_state_mutable();
+}
+
+bool agrilla_moe_expansion_layer_ok(int il) {
+    const agrilla_attn_filter_state & s = agrilla_attn_filter_cfg();
+    if (s.mode == AGRILLA_ATTN_ALL) {
+        return true;
+    }
+    if (!s.valid || s.recr.empty()) {
+        if (!s.warned_missing) {
+            s.warned_missing = true;
+            fprintf(stderr, "moe: attention filter: model carries no per-layer attention types -> filter ignored\n");
+        }
+        return true;
+    }
+    if (il < 0 || il >= (int) s.recr.size()) {
+        return true;
+    }
+    const bool linear = s.recr[(size_t) il] != 0;
+    return s.mode == AGRILLA_ATTN_LINEAR ? linear : !linear;
 }
 
 static std::vector<std::string> agrilla_split(const std::string & s, char sep) {
@@ -232,7 +300,7 @@ const agrilla_loop_config & agrilla_moe_loop_cfg() {
 
 const agrilla_liquid_band * agrilla_moe_liquid_band_for(int il, int64_t k_native, int64_t n_expert) {
     const agrilla_liquid_config & c = agrilla_moe_liquid_cfg();
-    if (!c.enabled || k_native < 1) {
+    if (!c.enabled || k_native < 1 || !agrilla_moe_expansion_layer_ok(il)) {
         return nullptr;
     }
     const agrilla_liquid_band * hit = nullptr;
@@ -457,7 +525,7 @@ void agrilla_moe_ext_note_router(ggml_tensor * weights, ggml_tensor * probs, int
 
 bool agrilla_moe_loop_layer(int il) {
     const agrilla_loop_config & c = agrilla_moe_loop_cfg();
-    if (!c.enabled) {
+    if (!c.enabled || !agrilla_moe_expansion_layer_ok(il)) {
         return false;
     }
     for (const auto & r : c.layers) {
@@ -672,8 +740,30 @@ static int agrilla_stats_interval() {
     return 128;
 }
 
-int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native) {
+int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
+        const uint32_t * recr_flags, int recr_n) {
     int stats = -1;
+
+    // attention-type filter (--moe-attn-filter): take the per-layer flags of the
+    // fork hparams (hybrid architectures only; nullptr = not available/inert)
+    {
+        agrilla_attn_filter_state & s = agrilla_attn_filter_state_mutable();
+        if (s.mode != AGRILLA_ATTN_ALL) {
+            if (recr_flags && recr_n > 0) {
+                s.recr.assign(recr_flags, recr_flags + std::min(recr_n, n_layer));
+                s.valid = true;
+                int n_linear = 0;
+                for (uint8_t f : s.recr) {
+                    n_linear += f ? 1 : 0;
+                }
+                fprintf(stderr, "moe: attention filter: %s-attention layers only (%d full, %d linear of %d)\n",
+                        s.mode == AGRILLA_ATTN_FULL ? "full" : "linear",
+                        (int) s.recr.size() - n_linear, n_linear, (int) s.recr.size());
+            } else {
+                fprintf(stderr, "moe: attention filter: model without per-layer attention types (non-hybrid) -> filter ignored\n");
+            }
+        }
+    }
 
     const agrilla_liquid_config & lc = agrilla_moe_liquid_cfg();
     if (lc.enabled) {

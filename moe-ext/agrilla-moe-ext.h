@@ -175,7 +175,16 @@ void agrilla_moe_loop_note_turns(int il, ggml_tensor * turns, int64_t n_tokens, 
 
 // banner on stderr; returns the experts/token stats interval to use when one of
 // the two features is active (env LLAMA_MOE_EXPERT_STATS_EVERY, default 128), -1 otherwise
-int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native);
+// recr_flags: per-layer recurrent/linear-attention flags (1 = linear, 0 = full
+// attention), fork hparams.is_recr_impl; nullptr when the architecture carries no
+// such info (non-hybrid models: the attention-type filter is inert)
+int agrilla_moe_ext_setup(int n_layer, int n_expert, int k_native,
+        const uint32_t * recr_flags, int recr_n);
+
+// attention-type filter of the expansion (--moe-attn-filter full|linear|all,
+// env LLAMA_MOE_ATTN_FILTER): false when layer `il` is excluded by the filter.
+// Applies to the static expansion, the liquid bands and the looping layers.
+bool agrilla_moe_expansion_layer_ok(int il);
 
 // experts/token stats bounds of a liquid layer (min/max kept experts per token)
 void agrilla_moe_liquid_stats_bounds(int il, int k_native, float & min_k, float & max_n);

@@ -166,7 +166,8 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         il >= cparams.moe_layer_start && il <= cparams.moe_layer_end &&
 ]==])
     set(ag_repl   [==[    // AgrillaMoE: the liquid expansion (--moe-liquid) replaces the static budget on
-    // the layers of its bands; inside a layer-loop repetition the routing is native
+    // the layers of its bands; inside a layer-loop repetition the routing is native;
+    // --moe-attn-filter restricts both to the full or linear-attention layers
     const agrilla::agrilla_liquid_band * agrilla_liquid = nullptr;
     if (!cparams.warmup && gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX) {
         agrilla_liquid = agrilla::agrilla_moe_liquid_band_for(il, n_expert_used, n_expert);
@@ -176,6 +177,7 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
         !cparams.warmup &&
         !agrilla::agrilla_moe_loop_in_pass() &&
         (agrilla_moe_static || agrilla_liquid != nullptr) &&
+        agrilla::agrilla_moe_expansion_layer_ok(il) &&
         (agrilla_liquid != nullptr || (agrilla_moe_static && il >= cparams.moe_layer_start && il <= cparams.moe_layer_end)) &&
 ]==])
     agrilla_edit(graph "graph/liquid-condition" "${ag_anchor}" "${ag_repl}")
@@ -234,8 +236,17 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     // AgrillaMoE: liquid expansion (--moe-liquid) and layer looping (--moe-loop);
     // the routing change itself happens in llm_graph_context::build_moe_ffn
     {
+        // per-layer attention types for the --moe-attn-filter expansion filter:
+        // only the hybrid architectures populate hparams.is_recr_impl (1 = linear,
+        // 0 = full attention); on the others the filter is inert
+        const bool agrilla_hybrid = model.arch == LLM_ARCH_QWEN4EXP ||
+                                    model.arch == LLM_ARCH_QWEN35MOE ||
+                                    model.arch == LLM_ARCH_QWEN35 ||
+                                    model.arch == LLM_ARCH_QWEN3NEXT;
         const int agrilla_stats = agrilla::agrilla_moe_ext_setup((int) hparams.n_layer(), (int) hparams.n_expert,
-                (int) hparams.n_expert_used_max());
+                (int) hparams.n_expert_used_max(),
+                agrilla_hybrid ? hparams.is_recr_impl.data() : nullptr,
+                agrilla_hybrid ? (int) hparams.n_layer() : 0);
         if (agrilla_stats >= 0) {
             cparams.moe_stats_every = (uint32_t) agrilla_stats;
         }

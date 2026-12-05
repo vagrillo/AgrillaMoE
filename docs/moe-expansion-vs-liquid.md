@@ -96,6 +96,11 @@ same model (turns/token from 0.05 to 2.00 across layers 28–39 at T=0.5, N=2) �
 evidence that the *index* discriminates; the saturation is a property of the
 thresholds, not of the router.
 
+> **⚠️ Layer looping is on standby (2026-12).** On hard multi-step reasoning (HMMT
+> Feb 2025, 16k budget) its uncalibrated thresholds collapse accuracy to 13–17% vs
+> 80% stock, with most answers cap-truncated. `agrillamoe` rejects `--moe-loop`
+> unless `AGRILLA_ALLOW_LOOP=1` is set; see [`moe-liquid-looping.md`](moe-liquid-looping.md).
+
 ## Which one to use
 
 - **Static expansion**: you already have a validated (N, T, layer-range) profile —

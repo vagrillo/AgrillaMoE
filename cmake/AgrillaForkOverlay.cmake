@@ -365,18 +365,15 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     LLM_TENSOR_SSM_BETA_ALPHA_CAT, // qwen4exp (standard HF GGUFs: merged beta|alpha)]==])
     agrilla_edit(archh "archh/ssm-beta-alpha-cat" "${ah_anchor}" "${ah_repl}")
 
-    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh}")
-
-    file(READ "${fork_dir}/src/llama-arch.h" archh2b)
-
     set(ah_anchor [==[    LLM_TENSOR_NEXTN_HNORM,]==])
     set(ah_repl   [==[    LLM_TENSOR_NEXTN_HNORM,
     LLM_TENSOR_NEXTN_HC_HEAD_NORM, // qwen4exp (MTP block, standard HF GGUFs)
     LLM_TENSOR_NEXTN_HC_HEAD_DOWN, // qwen4exp
     LLM_TENSOR_NEXTN_HC_HEAD_UP,   // qwen4exp]==])
-    agrilla_edit(archh2b "archh2b/nextn-hc-head" "${ah_anchor}" "${ah_repl}")
+    agrilla_edit(archh "archh/nextn-hc-head" "${ah_anchor}" "${ah_repl}")
 
-    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh2b}")
+    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.h" "${archh}")
+
 
     # ---- 6) src/llama-arch.cpp — names + tensor traits for the merged weights
     file(READ "${fork_dir}/src/llama-arch.cpp" archcpp)
@@ -421,25 +418,22 @@ function(agrilla_fork_overlay fork_dir overlay_dir out_var)
     {LLM_TENSOR_SSM_BETA_ALPHA_CAT,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},]==])
     agrilla_edit(archcpp "archcpp/ssm-beta-alpha-cat-traits" "${ac_anchor}" "${ac_repl}")
 
-    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp}")
-
-    file(READ "${fork_dir}/src/llama-arch.cpp" archcpp2b)
-
     set(ac_anchor [==[    { LLM_TENSOR_NEXTN_HNORM,                            "blk.%d.nextn.hnorm" },]==])
     set(ac_repl   [==[    { LLM_TENSOR_NEXTN_HNORM,                            "blk.%d.nextn.hnorm" },
     { LLM_TENSOR_NEXTN_HC_HEAD_NORM,                     "blk.%d.nextn.hc_head_norm" },
     { LLM_TENSOR_NEXTN_HC_HEAD_DOWN,                     "blk.%d.nextn.hc_head_down" },
     { LLM_TENSOR_NEXTN_HC_HEAD_UP,                       "blk.%d.nextn.hc_head_up" },]==])
-    agrilla_edit(archcpp2b "archcpp2b/nextn-hc-head-name" "${ac_anchor}" "${ac_repl}")
+    agrilla_edit(archcpp "archcpp/nextn-hc-head-name" "${ac_anchor}" "${ac_repl}")
 
     set(ac_anchor [==[    {LLM_TENSOR_NEXTN_HNORM,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},]==])
     set(ac_repl   [==[    {LLM_TENSOR_NEXTN_HNORM,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
     {LLM_TENSOR_NEXTN_HC_HEAD_NORM,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
     {LLM_TENSOR_NEXTN_HC_HEAD_DOWN,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
     {LLM_TENSOR_NEXTN_HC_HEAD_UP,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},]==])
-    agrilla_edit(archcpp2b "archcpp2b/nextn-hc-head-traits" "${ac_anchor}" "${ac_repl}")
+    agrilla_edit(archcpp "archcpp/nextn-hc-head-traits" "${ac_anchor}" "${ac_repl}")
 
-    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp2b}")
+    agrilla_write_if_changed("${overlay_dir}/src/llama-arch.cpp" "${archcpp}")
+
 
     # ---- 7) src/llama-model.h — merged weight fields on the qwen4exp layer
     file(READ "${fork_dir}/src/llama-model.h" modelh)

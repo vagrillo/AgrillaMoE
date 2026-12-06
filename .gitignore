@@ -6,3 +6,8 @@ __pycache__/
 data-moe/
 reddit-post*
 .agrilla-overlay-files.txt
+
+# RunPod deployment (locale, non nel repo)
+runpod/
+llama.cpp-fork-ui/
+results/

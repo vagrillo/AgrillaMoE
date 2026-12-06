@@ -206,23 +206,50 @@ Stock 20/20, static-full 20/20. Long thinking closes the gap completely:
 the expansion is **neutral when reasoning is enabled** (and marginally
 leaner in generated tokens on the hardest question: 84 vs 450 tokens).
 
-### Test 3 — GPQA-Diamond, reasoning budget 30K / cap 32K (first 50)
+### Test 3 — GPQA-Diamond, full 198 questions, reasoning budget 30K / cap 32K
 
 evalscope, single-stream, temperature 0, both configs with
 `--moe-no-prefill` (prompt at native top-8 routing, expansion on generation
-only):
+only). Full dataset, definitive numbers:
 
-| config | score | paired (n=50, same shuffle) |
+| config | score | accuracy |
 |---|---|---|
-| **static e20/0.8 L25-39 full** | **45/50 (90.0%)** | static-only: 2 (#36, #47), ties: 43 |
-| stock-8 | 44/50 (88.0%) | stock-only: 1 (#44), net static +1, sign test p = 1.0 |
+| **static e20/0.8 L25-39 full** | **174/198** | **87.87%** |
+| stock-8 | 170/198 | 85.86% |
 
-**Token accounting (33-question interim window):** static generated
-160,046 tokens vs stock 165,820 (**−3.5%**; 4849 vs 5024 per question) —
-the expansion does not make the model more verbose. Several questions burn
-the full 30K budget and still answer correctly thanks to the budget-exhaustion
-message; others think under 1K. Both configs answer identically (43/50 ties,
-4 shared failures ~30K tokens each).
+**Paired analysis (n=198, same shuffle):**
+
+| metric | value |
+|---|---|
+| ties (both correct) | 164 |
+| both wrong | 18 (several burned the full 30K budget) |
+| correct only stock | 6 (#44, #61, #80, #93, #130, #157) |
+| correct only static | 10 (#36, #47, #71, #75, #79, #85, #88, #99, #182, #186) |
+| **net static** | **+4** |
+| sign test (two-sided, 16 discordant) | **p ≈ 0.45** |
+
+**Determinism validation:** an interim 50-question checkpoint, taken before
+the full run and re-used via evalscope cache resume, produced the exact same
+divergence indexes (#36/#47 static-only, #44 stock-only) and scores
+(45/50 vs 44/50) — greedy decoding makes the protocol fully reproducible.
+
+**Token and parameter accounting:**
+
+| metric | stock-8 | static e20/0.8 |
+|---|---|---|
+| generated tokens | 1,065,974 (5,384/q) | 1,082,506 (5,467/q, **+1.5%**) |
+| active params per token | 3.000 B (constant) | **mean 3.002 B** (token-weighted) |
+| params/token distribution | — | median 3.004 · p90 3.048 · max 3.146 B |
+
+The expansion threshold on GPQA is **nearly inert**: the router on this
+domain is confident (top-8 vs rank-20 tail ratio stays above 0.8 almost
+everywhere), so the static config generated at essentially stock parameters
+(+0.07%) while still netting +4 questions. Full report with checkpoint
+stability table, protocol and limitations:
+[bench-gpqa-diamond-qwen4.md](bench-gpqa-diamond-qwen4.md). A variants
+study (expansion scope 3-39/15-39 full, threshold 0.7) on the model's own
+errors, and a sampling run with Qwen-recommended parameters
+(temp 1.0 / top_p 0.95 / top_k 20 / min_p 0), are in progress.
 
 ### Cost of the expansion, for the record
 
@@ -252,8 +279,8 @@ expansion's headroom is smaller but still non-negative.
 
 **Current pick**: static `e20 / 0.8 / L25-39 / filter full` +
 `--moe-no-prefill` — equal-or-better accuracy in both reasoning regimes,
-cheapest prompt processing. The full 198-question run will confirm or
-revise the GPQA numbers.
+cheapest prompt processing, confirmed on the full 198-question GPQA-Diamond
+run (87.9% vs 85.9%).
 
 ## Known issues / caveats
 

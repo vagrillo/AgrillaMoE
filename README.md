@@ -354,17 +354,19 @@ the regime where the expansion actually pays.
 **Same battery with reasoning ON:** stock 20/20, static 20/20 — long
 thinking levels the differences; the expansion is neutral, not harmful.
 
-**GPQA-Diamond, reasoning budget 30K / cap 32K (first 50 questions):**
+**GPQA-Diamond, full 198 questions, reasoning budget 30K / cap 32K:**
 
-| config | score | paired (n=50, same shuffle) |
+| config | score | accuracy |
 |---|---|---|
-| **static 25-39 full** | **45/50 (90.0%)** | static-only: 2, ties: 43 |
-| stock-8 | 44/50 (88.0%) | stock-only: 1, net static +1, sign test p = 1.0 |
+| **static 25-39 full** | **174/198** | **87.9%** |
+| stock-8 | 170/198 | 85.9% |
 
-Generated tokens on the common prefix: static −3.5% (4849 vs 5024 per
-question). Not statistically significant — the full 198-question run is
-in progress (runner: `run_gpqa_full.py`, resumable via evalscope
-`--use-cache --rerun-review`; incremental local backups).
+Paired (n=198, same shuffle): ties 164, both-wrong 18, static-only 10,
+stock-only 6, **net static +4**, sign test p ≈ 0.45. Tokens: static +1.5%
+(5467 vs 5384 per question) at essentially stock active params
+(3.002B vs 3.000B — the threshold expansion is nearly inert on this
+confident-router domain). Full paired report:
+[docs/bench-gpqa-diamond-qwen4.md](docs/bench-gpqa-diamond-qwen4.md).
 
 **Costs, for the record**: static generation is ~+20% compute (e20 on the
 10 full-attention layers vs native 8 on 40); `--moe-no-prefill` claws back

@@ -331,6 +331,56 @@ layers is the sweet spot; aggressive expansion hurts a 2B-active model.
 Full details (methodology, paired analysis, caveats) in
 **[humaneval-eval.md](humaneval-eval.md)**.
 
+## Benchmark results: MoE expansion on Qwen4-35B-A3B (preliminary)
+
+Dedicated write-up: **[docs/qwen4-35b-a3b-moe-expansion.md](docs/qwen4-35b-a3b-moe-expansion.md)** — explicitly tests Qwen4 performance against the extra compute obtained by increasing the routed-expert budget.
+
+Setup: single V100-SXM2-32GB, Q4_K_XL, greedy decoding, static profile
+`experts 20 / thr 0.80 / layers 25-39 / --moe-attn-filter full`
+(the auto-injected default) vs stock top-8. Both sides with
+`--moe-no-prefill` where noted (prompt processed with native routing,
+expansion applies to generation only).
+
+**MCQ battery, 28 hand-written discriminative questions (reasoning OFF):**
+the regime where the expansion actually pays.
+
+| config | score | failed stock questions recovered |
+|---|---|---|
+| **static 25-39 full** | **25/28 (89.3%)** | 3 of 6 |
+| static 25-39 all-layers | 24/28 | 3 of 6 |
+| liquid full | 23/28 | 2 of 6 |
+| stock-8 | 22/28 (78.6%) | — |
+
+**Same battery with reasoning ON:** stock 20/20, static 20/20 — long
+thinking levels the differences; the expansion is neutral, not harmful.
+
+**GPQA-Diamond, reasoning budget 30K / cap 32K (first 50 questions):**
+
+| config | score | paired (n=50, same shuffle) |
+|---|---|---|
+| **static 25-39 full** | **45/50 (90.0%)** | static-only: 2, ties: 43 |
+| stock-8 | 44/50 (88.0%) | stock-only: 1, net static +1, sign test p = 1.0 |
+
+Generated tokens on the common prefix: static −3.5% (4849 vs 5024 per
+question). Not statistically significant — the full 198-question run is
+in progress (runner: `run_gpqa_full.py`, resumable via evalscope
+`--use-cache --rerun-review`; incremental local backups).
+
+**Costs, for the record**: static generation is ~+20% compute (e20 on the
+10 full-attention layers vs native 8 on 40); `--moe-no-prefill` claws back
+the prompt-processing overhead (+3.6% prefill t/s measured, more with
+`--moe-attn-filter all`). On a V100, 4x batching at 32K KV is
+counterproductive (3.5 t/s/slot vs ~60 single-stream) — keep batch 1 for
+long-thinking runs.
+
+Historical reference (Qwen3.6-35B-A3B Q8_0, RUN1209): same expansion
+profile gave GPQA-Diamond 84.34% vs 81.82% stock (+2.5 points).
+
+**Current pick**: `--moe-experts 20 --moe-expert-threshold 0.8
+--moe-expert-layer-start 25 --moe-expert-layer-end 39 --moe-attn-filter
+full --moe-no-prefill` — equal-or-better accuracy in both reasoning
+regimes, cheapest prefill.
+
 ## Background
 
 - MoE expansion: runtime routing with more routed experts than the native

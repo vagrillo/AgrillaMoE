@@ -175,6 +175,86 @@ running `experts/token avg` line per stats window (default every 128 tokens,
 every completion response as `timings.moe_experts_per_token`, which the chat
 UI shows next to the tok/s badge.
 
+## Benchmark results (preliminary): does more expert compute help Qwen4?
+
+The question this document exists to answer: **does the extra compute from
+expert-budget expansion translate into better performance on Qwen4-35B-A3B?**
+Tested on a single V100-SXM2-32GB, UD-Q4_K_XL, greedy decoding.
+
+### Test 1 — MCQ battery, reasoning OFF (the expansion's regime)
+
+28 hand-written discriminative MCQs (number theory, probability, logic,
+physics, chemistry), screened so that stock top-8 fails some: temperature 0,
+`reasoning_effort: none`.
+
+| config | score | stock failures recovered |
+|---|---|---|
+| **static e20/0.8 L25-39, filter full** | **25/28 (89.3%)** | 3 of 6 |
+| static e20/0.8 L25-39, filter all | 24/28 (85.7%) | 3 of 6 |
+| liquid tail_rel 10/12/20, filter full | 23/28 (82.1%) | 2 of 6 |
+| liquid tail_rel, filter all | 23/28 (82.1%) | 2 of 6 |
+| **stock-8** | **22/28 (78.6%)** | — |
+
+Stock fails 6/20 in the screening phase; static-full recovers 3 without
+breaking any easy question (the only 8/8 alongside stock in the first
+battery). Two questions (knights-sametype, seq-double-diff) fail in every
+configuration — model limits, not expansion limits.
+
+### Test 2 — same battery, reasoning ON
+
+Stock 20/20, static-full 20/20. Long thinking closes the gap completely:
+the expansion is **neutral when reasoning is enabled** (and marginally
+leaner in generated tokens on the hardest question: 84 vs 450 tokens).
+
+### Test 3 — GPQA-Diamond, reasoning budget 30K / cap 32K (first 50)
+
+evalscope, single-stream, temperature 0, both configs with
+`--moe-no-prefill` (prompt at native top-8 routing, expansion on generation
+only):
+
+| config | score | paired (n=50, same shuffle) |
+|---|---|---|
+| **static e20/0.8 L25-39 full** | **45/50 (90.0%)** | static-only: 2 (#36, #47), ties: 43 |
+| stock-8 | 44/50 (88.0%) | stock-only: 1 (#44), net static +1, sign test p = 1.0 |
+
+**Token accounting (33-question interim window):** static generated
+160,046 tokens vs stock 165,820 (**−3.5%**; 4849 vs 5024 per question) —
+the expansion does not make the model more verbose. Several questions burn
+the full 30K budget and still answer correctly thanks to the budget-exhaustion
+message; others think under 1K. Both configs answer identically (43/50 ties,
+4 shared failures ~30K tokens each).
+
+### Cost of the expansion, for the record
+
+- Generation: e20 on the 10 full-attention layers ≈ +34% MoE expert work
+  per token (≈ +20% overall compute) vs stock
+- `--moe-no-prefill` removes the prompt-processing overhead entirely
+  (+3.6% prefill throughput measured on ~5K-token prompts with filter full;
+  more with filter all)
+- Single-stream on V100 at 32K KV: ~55-60 t/s; 4x batching at 32K KV is
+  counterproductive (3.5 t/s per slot) — keep batch 1 for long-thinking runs
+
+### Running and reproducibility
+
+- Full 198-question run: `run_gpqa_full.py` (repo root), resumable after
+  interruption with evalscope `--use-cache <workdir> --rerun-review`
+  (note: cache identity changes when `--limit` changes — the flag makes
+  evalscope reuse predictions anyway)
+- The 50-question checkpoint matched this document: stock 44/50, static
+  45/50
+
+### Historical reference
+
+Qwen3.6-35B-A3B Q8_0 (RUN1209, same V100): the same expansion profile gave
+GPQA-Diamond **84.34% vs 81.82% stock** (+2.5 points) — Qwen4 at Q4_K_XL
+with a 30K thinking budget starts from a much higher baseline, so the
+expansion's headroom is smaller but still non-negative.
+
+**Current pick**: static `e20 / 0.8 / L25-39 / filter full` +
+`--moe-no-prefill` — equal-or-better accuracy in both reasoning regimes,
+cheapest prompt processing. The full 198-question run will confirm or
+revise the GPQA numbers.
+
 ## Known issues / caveats
 
 - **VRAM fit crash**: the auto VRAM-fit pass crashes with the MTP block tensors

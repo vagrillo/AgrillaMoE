@@ -1337,11 +1337,11 @@ int main(int argc, char ** argv) {
             // con --moe-attn-filter full
             for (const char * a : {"--moe-experts", "20",
                                    "--moe-expert-threshold", "0.8",
-                                   "--moe-expert-layer-start", "25",
+                                   "--moe-expert-layer-start", "3",
                                    "--moe-expert-layer-end", "39"}) {
                 clean.push_back(a);
             }
-            moe_summary = "esperti 20, soglia 0.80, livelli 25-39 (Qwen4-35B-A3B: 256 esperti, top-8, ibrido 30 linear + 10 full)";
+            moe_summary = "esperti 20, soglia 0.80, livelli 3-39 (Qwen4-35B-A3B: 256 esperti, top-8, ibrido 30 linear + 10 full) [variante A]";
         } else if (bc_eff == 40) {
             // firma di Qwen3.6-35B-A3B: 40 livelli -> profilo completo del benchmark
             for (const char * a : {"--moe-experts", "20",

@@ -109,9 +109,11 @@ same expansion profile scored GPQA-Diamond **84.34% vs 81.82% stock**
 - One seed, greedy decoding: single deterministic pass per config
 - One GPU (V100); 4x batching was not used (counterproductive at 32K KV on
   this card — 3.5 t/s/slot vs ~60 single-stream)
-- The static scope here is the 4 full-attention layers inside 25-39; a
-  variants study (layers 3-39 full / 15-39 full / threshold 0.7) on the
-  model's own errors is running separately
+- The static scope here is the 4 full-attention layers inside 25-39; the
+  variants study on the model's own errors is complete: full scope (10
+  layers, 3-39) recovers 4/16 errors (89.9% equivalent), 7 layers 2/16
+  (88.9%), threshold 0.7 adds nothing — see the variant study + sampling
+  results in [docs/qwen4-35b-a3b-moe-expansion.md](qwen4-35b-a3b-moe-expansion.md) (Test 4)
 - Sampling with Qwen-recommended parameters (temp 1.0, top_p 0.95, top_k 20,
   min_p 0) is being evaluated on the hard-question subset
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """GPQA-Diamond varianti static: ri-esegue SOLO le domande che lo static
-full-198 ha sbagliato, con 3 configurazioni di espansione:
+full-198 ha sbagliato ESCLUDENDO le over-budget (>=30000 tok), con 3 configurazioni di espansione:
 
   A) thr 0.8, layers 3-39  + filtro full  (tutti i 10 layer full)
   B) thr 0.8, layers 15-39 + filtro full  (7 layer full)
@@ -67,7 +67,8 @@ def load_errors():
         m = re.search(r"ANSWER:\s*([A-D])", txt, re.IGNORECASE)
         letter = m.group(1).upper() if m else ""
         chosen = opts.get(letter, "").strip()
-        if chosen != correct:
+        tok = (msg.get("perf_metrics") or {}).get("output_tokens") or 0
+        if chosen != correct and tok < 30000:
             errs[d["index"]] = {"prompt": prompt, "correct": correct}
     return errs
 

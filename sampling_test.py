@@ -67,7 +67,8 @@ for idx in sorted(subset):
     body = {
         "model": "q",
         "messages": [{"role": "user", "content": q["prompt"]}],
-        "temperature": 1.0, "top_p": 0.95, "top_k": 20,
+        "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+        "presence_penalty": 0.0, "repetition_penalty": 1.0,
         "max_tokens": 32768,
     }
     out = subprocess.run(["curl", "-s", "-m", "3600", "http://127.0.0.1:9080/v1/chat/completions",

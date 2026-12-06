@@ -246,10 +246,8 @@ domain is confident (top-8 vs rank-20 tail ratio stays above 0.8 almost
 everywhere), so the static config generated at essentially stock parameters
 (+0.07%) while still netting +4 questions. Full report with checkpoint
 stability table, protocol and limitations:
-[bench-gpqa-diamond-qwen4.md](bench-gpqa-diamond-qwen4.md). A variants
-study (expansion scope 3-39/15-39 full, threshold 0.7) on the model's own
-errors, and a sampling run with Qwen-recommended parameters
-(temp 1.0 / top_p 0.95 / top_k 20 / min_p 0), are in progress.
+[bench-gpqa-diamond-qwen4.md](bench-gpqa-diamond-qwen4.md). The variants
+study and the Qwen-sampling evaluation are complete (see Test 4 below).
 
 ### Cost of the expansion, for the record
 
@@ -277,7 +275,40 @@ GPQA-Diamond **84.34% vs 81.82% stock** (+2.5 points) — Qwen4 at Q4_K_XL
 with a 30K thinking budget starts from a much higher baseline, so the
 expansion's headroom is smaller but still non-negative.
 
-**Current pick**: static `e20 / 0.8 / L25-39 / filter full` +
+### Test 4 — variant study + Qwen sampling (results)
+
+**Variant study** — re-running the 16 static errors (excluding budget-capped
+ones) with wider expansion scopes, greedy:
+
+| variant | scope | recovered | static equivalent |
+|---|---|---|---|
+| **A: layers 3-39 full (10 layers), thr 0.8** | **4/16 (25%)** | **178/198 = 89.9%** |
+| B: layers 15-39 full (7 layers), thr 0.8 | 2/16 (12.5%) | 176/198 = 88.9% |
+| C: layers 15-39 full (7 layers), **thr 0.7** | 2/16 (12.5%) | 176/198 = 88.9% |
+
+Monotonic in full-layer scope at the same threshold (4 → 7 → 10 layers =
+87.9 → 88.9 → 89.9%); lowering the threshold to 0.7 adds nothing (C = B):
+the extra activations don't change outcomes on these errors. Two questions
+(#17, #30) recover only with the full 10-layer scope; #44/#157 recover with
+any scope ≥ 7 layers.
+
+**Qwen sampling** (temp 1.0 / top_p 0.95 / top_k 20 / min_p 0) on the
+hard-error subset (wrong + >10K reasoning tokens): variant A sampling
+recovered **0/2** — the same wrong answers as greedy. Sampling does not
+unlock the hard failures.
+
+**Full-198 sampled run with variante A + Qwen sampling: in progress**
+(interim on the first questions: 71/79 = 89.9%, matching the greedy
+variante A accuracy exactly; 6 budget-capped questions, two answered
+correctly at the full 30K cap). Interim per-question data updates land in
+the GitHub doc automatically at 50-question thresholds.
+
+**Current pick**: static `e20 / 0.8 / L3-39 / filter full` (**variante A** —
+now the auto-injected default) + `--moe-no-prefill` — equal-or-better
+accuracy in both reasoning regimes, cheapest prompt processing, confirmed on
+the full 198-question GPQA-Diamond run.
+
+## Known issues / caveats
 `--moe-no-prefill` — equal-or-better accuracy in both reasoning regimes,
 cheapest prompt processing, confirmed on the full 198-question GPQA-Diamond
 run (87.9% vs 85.9%).

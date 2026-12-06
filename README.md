@@ -381,6 +381,10 @@ profile gave GPQA-Diamond 84.34% vs 81.82% stock (+2.5 points).
 full --moe-no-prefill` — equal-or-better accuracy in both reasoning
 regimes, cheapest prefill.
 
+**Full 198-question GPQA-Diamond run completed**: static 174/198 (**87.9%**)
+vs stock 170/198 (85.9%), paired net +4 — full report:
+[docs/bench-gpqa-diamond-qwen4.md](docs/bench-gpqa-diamond-qwen4.md)
+
 ## Background
 
 - MoE expansion: runtime routing with more routed experts than the native
